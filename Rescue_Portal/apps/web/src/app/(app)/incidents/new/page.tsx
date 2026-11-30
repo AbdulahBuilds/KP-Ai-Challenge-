@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Crosshair, Loader2, Save } from 'lucide-react';
+import { Crosshair, Loader2, Save, Sparkles } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import {
   getCurrentLocation,
@@ -31,6 +31,10 @@ export default function NewIncidentPage() {
     () => (typeof navigator !== 'undefined' ? navigator.language || 'en-US' : 'en-US'),
     [],
   );
+  const narrativeLanguage = useMemo(() => {
+    const code = voiceLanguage.split('-')[0];
+    return code === 'ur' || code === 'ps' ? code : 'en';
+  }, [voiceLanguage]);
 
   const locate = useCallback(async () => {
     setLocating(true);
@@ -74,6 +78,7 @@ export default function NewIncidentPage() {
         method: 'POST',
         body: JSON.stringify({
           narrative: narrative.trim(),
+          language: narrativeLanguage,
           latitude: location.latitude,
           longitude: location.longitude,
         }),
@@ -91,81 +96,76 @@ export default function NewIncidentPage() {
   }
 
   return (
-    <div>
+    <div className="mx-auto max-w-4xl">
       <PageHeader
         eyebrow="Emergency intake"
         title="New emergency case"
-        description="Describe the patient once, in your own words. The backend AI extracts the injury, condition, treatment, required equipment, priority and hospital needs, then recommends the nearest suitable hospital and alerts it automatically."
+        description="Describe the patient once, in your own words. Type or dictate below; AI extracts the clinical fields, recommends the nearest suitable hospital and sends the alert automatically."
       />
-      <form onSubmit={onSubmit} className="mx-auto grid max-w-4xl gap-6">
-        {locationError ? <ErrorBox message={locationError} /> : null}
-        {error ? <ErrorBox message={error} /> : null}
 
-        <section className="card-surface p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-semibold text-slate-900">Patient location</h2>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Captured from this device. Used for distance, ETA and hospital recommendation.
+      {locationError ? <div className="mb-4"><ErrorBox message={locationError} /></div> : null}
+      {error ? <div className="mb-4"><ErrorBox message={error} /></div> : null}
+
+      <form onSubmit={onSubmit} className="card-surface p-5 sm:p-7">
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-slate-900">Tell us what is happening</h2>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              One message is enough. Include the patient&apos;s name, age, symptoms, injury, treatment already given,
+              equipment needed and a landmark.
+            </p>
+          </div>
+          <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1 text-[11px] font-semibold text-primary sm:inline-flex">
+            <Sparkles className="h-3.5 w-3.5" />
+            AI intake
+          </span>
+        </div>
+
+        <VoiceInput
+          label="Patient details"
+          value={narrative}
+          onChange={setNarrative}
+          language={voiceLanguage}
+          rows={11}
+          required
+          placeholder="Example: A 32-year-old male named Ahmed was in a road accident. He has chest pain and a fractured leg, is bleeding and barely conscious. We gave oxygen and bandaged the wound. He needs a ventilator, CT scan and an orthopaedic surgeon. Location: near Peshawar Morris Jirga."
+          onCaptureComplete={() =>
+            setVoiceNotice('Voice transcript written continuously and corrected by Groq Whisper. Check it word-for-word before submitting; AI will extract the clinical fields on submit.')
+          }
+          onListeningChange={setVoiceListening}
+          hint="Voice writes text while you speak, then improves the full transcript with Groq Whisper through the secure Rescue API. No speech service is perfect, so always review the transcript before sending the case."
+        />
+
+        {voiceNotice ? <p className="mt-3 text-xs font-medium text-emerald-700">{voiceNotice}</p> : null}
+        {voiceListening ? (
+          <p className="mt-2 text-xs text-amber-700">Microphone or transcription is active. Submit is paused until it finishes.</p>
+        ) : null}
+
+        <div className="mt-5 flex flex-col gap-4 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs">
+            {location ? (
+              <p className="font-medium text-emerald-700">
+                Device location captured: {location.latitude.toFixed(6)}, {location.longitude.toFixed(6)}
+                {location.accuracyMeters === null ? '' : ` (±${Math.round(location.accuracyMeters)} m)`}
               </p>
-            </div>
+            ) : (
+              <p className="font-medium text-amber-700">Waiting for device location permission.</p>
+            )}
             <button
               type="button"
-              className="btn-secondary h-9 px-3"
+              className="mt-1 inline-flex items-center gap-1.5 font-semibold text-slate-600 hover:text-primary disabled:opacity-50"
               onClick={() => { void locate(); }}
               disabled={locating}
             >
-              {locating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Crosshair className="h-4 w-4" />}
+              {locating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Crosshair className="h-3.5 w-3.5" />}
               {locating ? 'Locating…' : location ? 'Update location' : 'Use my location'}
             </button>
           </div>
-          {location ? (
-            <p className="rounded-md bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
-              Location captured: {location.latitude.toFixed(6)}, {location.longitude.toFixed(6)}
-              {location.accuracyMeters === null ? '' : ` (±${Math.round(location.accuracyMeters)} m)`}
-            </p>
-          ) : (
-            <p className="text-xs text-amber-700">
-              Waiting for location access. Allow location permission in your browser, then use the button above.
-            </p>
-          )}
-        </section>
-
-        <section className="card-surface p-5">
-          <h2 className="font-semibold text-slate-900">Full patient details</h2>
-          <p className="mb-4 mt-1 text-xs leading-relaxed text-muted-foreground">
-            This is the only patient input. Include the patient&apos;s name, age, symptoms, injury, current condition,
-            treatment already given, location/landmark and any equipment or specialist needed. You may type or use the
-            microphone; review the exact text before submitting.
-          </p>
-          <VoiceInput
-            label="Patient details"
-            value={narrative}
-            onChange={setNarrative}
-            language={voiceLanguage}
-            rows={9}
-            required
-            placeholder="Example: A 32-year-old male named Ahmed was in a road accident. He has chest pain and a fractured leg, is bleeding and barely conscious. We gave oxygen and bandaged the wound. He needs a ventilator, CT scan and an orthopaedic surgeon. Location: near Peshawar Morris Jirga."
-            onCaptureComplete={() =>
-              setVoiceNotice('Voice transcript added. Check it word-for-word before submitting; the AI will extract the clinical fields on submit.')
-            }
-            onListeningChange={setVoiceListening}
-            hint="Voice-to-text uses your browser's speech engine while the AI organizes the details on submit. Accuracy depends on the microphone, language and browser service, so always review the text."
-          />
-          {voiceNotice ? <p className="mt-3 text-xs font-medium text-emerald-700">{voiceNotice}</p> : null}
-          {voiceListening ? <p className="mt-2 text-xs text-amber-700">Microphone is live. Press Stop when you finish speaking.</p> : null}
-        </section>
-
-        <section className="card-surface p-5">
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Submitting extracts the clinical details with AI, generates a single nearest eligible hospital recommendation
-            from live Hospital Portal capability data, and sends the pre-arrival alert automatically.
-          </p>
-          <button type="submit" className="btn-primary mt-4 w-full" disabled={submitting || voiceListening}>
+          <button type="submit" className="btn-primary w-full sm:w-auto" disabled={submitting || voiceListening}>
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             {submitting ? 'Creating case…' : 'Create emergency case'}
           </button>
-        </section>
+        </div>
       </form>
     </div>
   );

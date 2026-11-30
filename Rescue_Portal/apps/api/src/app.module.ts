@@ -9,6 +9,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { PrismaModule } from './prisma/prisma.module';
 import { RedisModule } from './common/redis/redis.module';
 import { StorageModule } from './integrations/storage/storage.module';
+import { SpeechModule } from './integrations/speech/speech.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { IncidentsModule } from './modules/incidents/incidents.module';
@@ -28,6 +29,7 @@ import { WorkersModule } from './workers/workers.module';
     PrismaModule,
     RedisModule,
     StorageModule,
+    SpeechModule,
     AuditModule,
     AuthModule,
     IncidentsModule,

@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
+import express from 'express';
 import helmet from 'helmet';
 import type { NextFunction, Request, Response } from 'express';
 import { AppModule } from './app.module';
@@ -11,9 +12,11 @@ import { AppLogger } from './common/logger/app-logger';
 
 async function bootstrap(): Promise<void> {
   const logger = new AppLogger();
-  const app = await NestFactory.create(AppModule, { logger, bufferLogs: true });
+  const app = await NestFactory.create(AppModule, { logger, bufferLogs: true, bodyParser: false });
   const config = app.get(ConfigService);
 
+  app.use(express.json({ limit: '20mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '20mb' }));
   app.setGlobalPrefix('api/v1');
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'same-site' } }));
   app.use(cookieParser());

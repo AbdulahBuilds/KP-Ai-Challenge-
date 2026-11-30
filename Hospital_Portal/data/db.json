@@ -837,6 +837,52 @@
   ],
   "emergencyAlerts": [
     {
+      "id": "1122-CASE-853",
+      "rescueCaseId": "5b1f622f-48fc-4c5f-9ec5-fcda716383df",
+      "patientName": "Unidentified Patient",
+      "emergencyType": "MEDICAL",
+      "targetHospitalId": "hmc-peshawar",
+      "location": "University Road, Peshawar",
+      "requiredFacilities": [
+        "SERVICE_EMERGENCY_DEPARTMENT",
+        "BLOOD_O_NEG",
+        "SPECIALIST_GENERAL_SURGERY"
+      ],
+      "etaMinutes": 10,
+      "ambulanceId": "AMB-1122-KP-59",
+      "paramedicName": "Rescue 1122 - RSQ-20261130-8FE081",
+      "vitals": "So his bleeding is not stopping. Can you recommend us a very quick and emergent like the nearest hospital where we can go very quickly and also the hospital which is capable of treating us according to our patient needs and injuries.",
+      "status": "ALERT_RECEIVED",
+      "confirmedFacilities": [],
+      "idempotencyKey": "c128e492-1c4e-442c-bb4e-0e7930ecb326:hmc-peshawar",
+      "etaUpdatedAt": null,
+      "createdAt": "2026-11-30T18:44:19.036Z",
+      "acknowledgedAt": null
+    },
+    {
+      "id": "1122-CASE-445",
+      "rescueCaseId": "fa33c30f-f89e-4b3a-a156-d61fce25fa7a",
+      "patientName": "Unidentified Patient",
+      "emergencyType": "MEDICAL",
+      "targetHospitalId": "hmc-peshawar",
+      "location": "University Road, Peshawar",
+      "requiredFacilities": [
+        "SERVICE_EMERGENCY_DEPARTMENT",
+        "BLOOD_O_NEG",
+        "SPECIALIST_GENERAL_SURGERY"
+      ],
+      "etaMinutes": 7,
+      "ambulanceId": "AMB-1122-KP-48",
+      "paramedicName": "Rescue 1122 - RSQ-20261130-8FE081",
+      "vitals": "So his bleeding is not stopping. Can you recommend us a very quick and emergent like the nearest hospital where we can go very quickly and also the hospital which is capable of treating us according to our patient needs and injuries.",
+      "status": "ALERT_RECEIVED",
+      "confirmedFacilities": [],
+      "idempotencyKey": "auto:c128e492-1c4e-442c-bb4e-0e7930ecb326:hmc-peshawar",
+      "etaUpdatedAt": null,
+      "createdAt": "2026-11-30T18:42:28.338Z",
+      "acknowledgedAt": null
+    },
+    {
       "id": "1122-CASE-851",
       "rescueCaseId": "daeca1af-a663-4508-bab4-754c4d810605",
       "patientName": "Wajid Ali",

@@ -57,6 +57,7 @@ POST   /organizations/:id/approve|reject|suspend|reactivate
 GET    /incidents
 POST   /incidents
 POST   /incidents/structure-narrative
+POST   /speech/transcribe
 GET    /incidents/:id
 PATCH  /incidents/:id
 PATCH  /incidents/:id/status
@@ -76,6 +77,8 @@ POST   /patient-integration/incidents/:incidentId/status-updates
 `POST /incidents` accepts a single `narrative` free-text field plus device-captured `latitude` and `longitude`. On create, the backend AI extracts `emergencyType`, `severity`, patient name/age/gender, symptoms, injuries, condition, treatment, notes, address, and required capability codes. The frontend sends no clinical forms; all structured inputs are derived server-side. Explicit fields remain accepted as overrides for machine integrations.
 
 `POST /incidents/structure-narrative` accepts `{ "transcript": "...", "language": "en|ur|ps" }` (`language` is optional and auto-detected when omitted) and returns the normalized transcript, clinical fields, extracted patient metadata, detected priority/type, and suggested capability codes. Urdu output uses Pakistani Roman Urdu; Pashto output remains Pashto script. All fields are advisory and must be reviewed.
+
+`POST /speech/transcribe` accepts `{ "audioBase64": "...", "mimeType": "audio/webm;codecs=opus", "language": "en-US" }` and returns `{ "text": "...", "model": "whisper-large-v3" }`. It is authenticated and requires `GROQ_API_KEY` on the API server. The browser never receives the Groq key, and the transcript must be reviewed before incident submission.
 
 ### Hospitals and recommendations
 

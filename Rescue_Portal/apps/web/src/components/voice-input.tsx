@@ -1,32 +1,9 @@
 'use client';
 
-import { Mic, MicOff, AlertCircle } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Loader2, Mic, MicOff } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ApiError, api } from '@/lib/api';
 import { cn } from '@/lib/utils';
-
-type SpeechRecognitionAlternativeLike = { transcript: string };
-type SpeechRecognitionResultLike = { isFinal: boolean; 0: SpeechRecognitionAlternativeLike };
-type SpeechRecognitionEventLike = { resultIndex: number; results: { length: number; [index: number]: SpeechRecognitionResultLike } };
-type SpeechRecognitionErrorEventLike = { error?: string };
-type SpeechRecognitionLike = {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onstart: (() => void) | null;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-};
-
-declare global {
-  interface Window {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  }
-}
 
 interface VoiceInputProps {
   value: string;
@@ -41,7 +18,15 @@ interface VoiceInputProps {
   onListeningChange?: (listening: boolean) => void;
 }
 
-const MAX_RESTARTS = 5;
+type VoiceState = 'idle' | 'recording' | 'finalizing';
+
+interface TranscriptionResponse {
+  text: string;
+  model: string;
+}
+
+const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'];
+const LIVE_CHUNK_MS = 3000;
 
 function isTrustedVoiceOrigin(): boolean {
   return (
@@ -51,11 +36,47 @@ function isTrustedVoiceOrigin(): boolean {
   );
 }
 
+function supportedRecorder(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof MediaRecorder !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia)
+  );
+}
+
+function pickMimeType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined') return undefined;
+  return MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+}
+
 function appendTranscript(base: string, transcript: string): string {
   const addition = transcript.trim();
   if (!addition) return base;
   if (!base.trim()) return addition;
   return /\s$/.test(base) ? `${base}${addition}` : `${base} ${addition}`;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== 'string') {
+        reject(new Error('Unable to read the audio recording'));
+        return;
+      }
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Unable to read the audio recording'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function readableError(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error) return error.message;
+  return 'Voice transcription failed. Please type the patient details manually.';
 }
 
 export function VoiceInput({
@@ -73,27 +94,35 @@ export function VoiceInput({
   const inputId = useId();
   const [supported, setSupported] = useState<boolean | null>(null);
   const [secureContext, setSecureContext] = useState<boolean | null>(null);
-  const [listening, setListening] = useState(false);
-  const [interim, setInterim] = useState('');
+  const [state, setState] = useState<VoiceState>('idle');
   const [error, setError] = useState('');
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const baseValueRef = useRef(value);
+  const [lastModel, setLastModel] = useState('');
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const queueRef = useRef<Blob[]>([]);
+  const valueRef = useRef(value);
+  const activeRef = useRef(false);
+  const processingRef = useRef(false);
   const sessionRef = useRef(0);
-  const shouldListenRef = useRef(false);
-  const restartsRef = useRef(0);
+  const sessionBaseRef = useRef(value);
 
-  function updateListening(next: boolean) {
-    setListening(next);
-    onListeningChange?.(next);
-  }
+  const status = useMemo(() => {
+    if (error) return error;
+    if (supported === false) return 'Voice input needs a browser with MediaRecorder. Chrome, Edge and Firefox work; you can type manually.';
+    if (secureContext === false) return 'Voice input requires HTTPS or localhost. Open this app on localhost/HTTPS or type manually.';
+    if (state === 'recording') return 'Listening and writing continuously. Press Stop when you finish speaking.';
+    if (state === 'finalizing') return 'Improving the whole transcript with Groq Whisper for accuracy…';
+    if (lastModel) return `Final transcript checked with ${lastModel}. Review it before submitting.`;
+    return 'Voice writes as you speak, then corrects the full transcript with Groq Whisper. Review it before submitting.';
+  }, [error, lastModel, secureContext, state, supported]);
 
   useEffect(() => {
-    baseValueRef.current = value;
+    valueRef.current = value;
   }, [value]);
 
   useEffect(() => {
-    const Ctor = typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : undefined;
-    setSupported(Boolean(Ctor));
+    setSupported(supportedRecorder());
     setSecureContext(isTrustedVoiceOrigin());
     if (navigator.permissions?.query) {
       try {
@@ -110,47 +139,91 @@ export function VoiceInput({
       }
     }
     return () => {
-      shouldListenRef.current = false;
       sessionRef.current += 1;
+      activeRef.current = false;
       try {
-        recognitionRef.current?.abort();
+        recorderRef.current?.stop();
       } catch {
-        /* ignore */
+        streamRef.current?.getTracks().forEach((track) => track.stop());
       }
-      recognitionRef.current = null;
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      recorderRef.current = null;
+      streamRef.current = null;
+      queueRef.current = [];
     };
   }, []);
 
-  const status = useMemo(() => {
-    if (error) return error;
-    if (supported === false) return 'Voice input needs a Chromium browser (Chrome or Edge). Please type manually or switch browsers.';
-    if (secureContext === false) return 'Voice input requires HTTPS or localhost. Open this app on localhost/HTTPS or type manually.';
-    if (listening) return interim ? `Listening… "${interim}"` : 'Listening… dictate the full patient story, then press Stop.';
-    return 'Voice-to-text places the exact recognized words in the box above. Review and correct them before submitting.';
-  }, [error, interim, listening, secureContext, supported]);
+  useEffect(() => {
+    onListeningChange?.(state !== 'idle');
+  }, [onListeningChange, state]);
 
-  function stop(complete = true) {
-    const capturedValue = appendTranscript(baseValueRef.current, interim);
-    if (complete) {
-      if (capturedValue !== baseValueRef.current) onChange(capturedValue);
-      onCaptureComplete?.(capturedValue.trim());
-    }
-    shouldListenRef.current = false;
-    sessionRef.current += 1;
-    const recognition = recognitionRef.current;
-    recognitionRef.current = null;
-    updateListening(false);
-    setInterim('');
+  const transcribeBlob = useCallback(async (blob: Blob, mimeType: string) => {
+    const audioBase64 = await blobToBase64(blob);
+    return api<TranscriptionResponse>('/speech/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ audioBase64, mimeType, language }),
+    });
+  }, [language]);
+
+  const processQueue = useCallback(async (session: number, mimeType: string) => {
+    if (processingRef.current) return;
+    processingRef.current = true;
     try {
-      recognition?.abort();
-    } catch {
-      /* ignore */
+      while (queueRef.current.length > 0 && activeRef.current && sessionRef.current === session) {
+        const blob = queueRef.current.shift();
+        if (!blob) break;
+        try {
+          const result = await transcribeBlob(blob, mimeType);
+          if (sessionRef.current !== session) break;
+          const next = appendTranscript(valueRef.current, result.text);
+          valueRef.current = next;
+          onChange(next);
+          setLastModel(result.model);
+          setError('');
+        } catch {
+          setError('Live transcript is catching up; the final transcript will correct it when you stop.');
+        }
+      }
+    } finally {
+      processingRef.current = false;
     }
-  }
+  }, [onChange, transcribeBlob]);
 
-  function start() {
-    const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Ctor) {
+  const finish = useCallback(async (session: number, stream: MediaStream) => {
+    activeRef.current = false;
+    setState('finalizing');
+    stream.getTracks().forEach((track) => track.stop());
+    const recorder = recorderRef.current;
+    const mimeType = recorder?.mimeType || pickMimeType() || 'audio/webm';
+    const blob = new Blob(chunksRef.current, { type: mimeType });
+    chunksRef.current = [];
+    queueRef.current = [];
+    recorderRef.current = null;
+    streamRef.current = null;
+
+    if (!blob.size) {
+      setState('idle');
+      setError('No audio was captured. Please try again or type the patient details manually.');
+      return;
+    }
+
+    try {
+      const result = await transcribeBlob(blob, mimeType);
+      if (sessionRef.current !== session) return;
+      const next = appendTranscript(sessionBaseRef.current, result.text);
+      valueRef.current = next;
+      onChange(next);
+      setLastModel(result.model);
+      onCaptureComplete?.(next.trim());
+    } catch (transcriptionError) {
+      if (sessionRef.current === session) setError(readableError(transcriptionError));
+    } finally {
+      if (sessionRef.current === session) setState('idle');
+    }
+  }, [onCaptureComplete, onChange, transcribeBlob]);
+
+  const start = useCallback(async () => {
+    if (!supportedRecorder()) {
       setSupported(false);
       return;
     }
@@ -159,100 +232,63 @@ export function VoiceInput({
       return;
     }
 
-    stop(false);
     setError('');
-    setInterim('');
-    shouldListenRef.current = true;
+    setLastModel('');
     sessionRef.current += 1;
     const session = sessionRef.current;
-    restartsRef.current = 0;
-    baseValueRef.current = value;
+    activeRef.current = true;
+    sessionBaseRef.current = valueRef.current;
+    chunksRef.current = [];
+    queueRef.current = [];
 
     try {
-      const recognition = new Ctor();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = language;
-
-      recognition.onstart = () => {
-        if (sessionRef.current !== session) return;
-        updateListening(true);
-      };
-
-      recognition.onresult = (event) => {
-        if (sessionRef.current !== session) return;
-        let finalTranscript = '';
-        let interimTranscript = '';
-        for (let index = event.resultIndex; index < event.results.length; index += 1) {
-          const result = event.results[index];
-          if (result.isFinal) {
-            finalTranscript += result[0].transcript;
-          } else {
-            interimTranscript += result[0].transcript;
-          }
-        }
-        if (finalTranscript) {
-          const next = appendTranscript(baseValueRef.current, finalTranscript);
-          baseValueRef.current = next;
-          restartsRef.current = 0;
-          onChange(next);
-          setInterim('');
-        } else {
-          setInterim(interimTranscript.trim());
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (sessionRef.current !== session) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const mimeType = pickMimeType();
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      recorderRef.current = recorder;
+      streamRef.current = stream;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size <= 0) return;
+        chunksRef.current.push(event.data);
+        if (activeRef.current && sessionRef.current === session) {
+          queueRef.current.push(event.data);
+          void processQueue(session, recorder.mimeType || mimeType || 'audio/webm');
         }
       };
-
-      recognition.onerror = (event) => {
-        if (sessionRef.current !== session || event.error === 'aborted') return;
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setError('Microphone permission was denied. Allow microphone access or type manually.');
-        } else if (event.error === 'audio-capture') {
-          setError('No microphone was found. Connect a microphone or type manually.');
-        } else if (event.error === 'network') {
-          setError('The browser speech service is unavailable (network error). Check your connection or type manually.');
-        } else if (event.error === 'no-speech') {
-          setInterim('');
-        } else if (event.error) {
-          setError(`Voice input error: ${event.error}. Please type manually.`);
-        }
-        shouldListenRef.current = false;
-        recognitionRef.current = null;
-        updateListening(false);
-        setInterim('');
+      recorder.onstop = () => {
+        if (sessionRef.current === session) void finish(session, stream);
       };
-
-      recognition.onend = () => {
-        if (sessionRef.current !== session) return;
-        if (shouldListenRef.current && restartsRef.current < MAX_RESTARTS) {
-          restartsRef.current += 1;
-          window.setTimeout(() => {
-            if (sessionRef.current !== session || !shouldListenRef.current) return;
-            try {
-              recognition.start();
-            } catch {
-              shouldListenRef.current = false;
-              recognitionRef.current = null;
-              updateListening(false);
-              setError('Voice input stopped unexpectedly. Please type manually.');
-            }
-          }, 250);
-          return;
-        }
-        shouldListenRef.current = false;
-        recognitionRef.current = null;
-        updateListening(false);
-        setInterim('');
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
+      recorder.start(LIVE_CHUNK_MS);
+      setState('recording');
     } catch {
-      shouldListenRef.current = false;
-      recognitionRef.current = null;
-      updateListening(false);
-      setError('Unable to start voice input. Please type manually.');
+      activeRef.current = false;
+      setState('idle');
+      setError('Microphone access failed. Allow microphone permission or type manually.');
     }
-  }
+  }, [finish, processQueue]);
+
+  const stop = useCallback(() => {
+    setState('finalizing');
+    try {
+      recorderRef.current?.stop();
+    } catch {
+      sessionRef.current += 1;
+      activeRef.current = false;
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      recorderRef.current = null;
+      setState('idle');
+      setError('Voice recording stopped unexpectedly. Please try again.');
+    }
+  }, []);
+
+  const busy = state !== 'idle';
 
   return (
     <div>
@@ -263,19 +299,25 @@ export function VoiceInput({
         </label>
         <button
           type="button"
-          onClick={() => (listening ? stop() : start())}
-          disabled={supported !== true || secureContext !== true}
+          onClick={() => (state === 'recording' ? stop() : void start())}
+          disabled={supported !== true || secureContext !== true || state === 'finalizing'}
           className={cn(
             'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50',
-            listening
+            state === 'recording'
               ? 'border-red-200 bg-red-50 text-red-700'
               : 'border-slate-200 bg-white text-slate-700 hover:border-primary hover:text-primary',
           )}
-          aria-pressed={listening}
-          aria-label={listening ? `Stop voice input for ${label}` : `Start voice input for ${label}`}
+          aria-pressed={state === 'recording'}
+          aria-label={state === 'recording' ? `Stop voice input for ${label}` : `Start voice input for ${label}`}
         >
-          {listening ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
-          {listening ? 'Stop' : 'Voice'}
+          {state === 'finalizing' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : state === 'recording' ? (
+            <MicOff className="h-3.5 w-3.5" />
+          ) : (
+            <Mic className="h-3.5 w-3.5" />
+          )}
+          {state === 'finalizing' ? 'Finalizing' : state === 'recording' ? 'Stop' : 'Voice'}
         </button>
       </div>
       <textarea
@@ -284,6 +326,7 @@ export function VoiceInput({
         rows={rows}
         required={required}
         value={value}
+        readOnly={busy}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
       />
@@ -293,7 +336,7 @@ export function VoiceInput({
       >
         {error || supported === false || secureContext === false ? (
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        ) : listening ? (
+        ) : busy ? (
           <span className="mt-1 inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-500" />
         ) : null}
         <p>{status}</p>

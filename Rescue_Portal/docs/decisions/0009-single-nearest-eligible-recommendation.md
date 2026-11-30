@@ -20,4 +20,4 @@ Other evaluated hospitals remain available in a collapsed alternatives section f
 - A farther candidate with a higher weighted score cannot displace the nearest eligible hospital.
 - The candidate list remains available for transparent review, while the interface emphasizes only one recommended destination.
 - Urdu Romanization and narrative organization in heuristic mode are best-effort; dispatchers must review all fields. A configured, approved AI provider is required for robust multilingual understanding.
-- Browser voice-to-text accuracy depends on the browser speech service, microphone, accent and noise. The recognized transcript is inserted into the narrative input for review before submission; perfect word-for-word transcription cannot be guaranteed.
+- Groq Whisper voice-to-text accuracy depends on the model, microphone, accent and noise. The transcript is inserted into the narrative input for review before submission; perfect word-for-word transcription cannot be guaranteed.

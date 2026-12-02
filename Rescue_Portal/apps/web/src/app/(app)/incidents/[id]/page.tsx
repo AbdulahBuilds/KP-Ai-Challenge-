@@ -202,6 +202,10 @@ export default function IncidentDetailPage() {
   const canAlert = hasPermission(user, PERMISSIONS.HOSPITAL_REQUEST);
   const changingDestination = Boolean(incident.destinationHospitalId);
   const requests = requestsQuery.data?.data ?? [];
+  const destinationAlert = incident.destinationHospitalId
+    ? requests.find((req) => req.hospitalExternalId === incident.destinationHospitalId) ?? null
+    : null;
+  const destinationAlertFailed = Boolean(destinationAlert) && (destinationAlert?.displayStatus ?? destinationAlert?.status) === 'FAILED';
 
   return (
     <div>
@@ -470,12 +474,14 @@ export default function IncidentDetailPage() {
             </div>
             <p className="mb-3 text-xs text-muted-foreground">Send an alert after selecting a destination. Status reflects actual recorded/confirmed state only.</p>
             {canAlert ? (
-              <button type="button" className="btn-primary mb-4 w-full" onClick={() => sendAlertMutation.mutate()} disabled={!incident.destinationHospitalId || sendAlertMutation.isPending}>
-                {sendAlertMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
-                Send pre-arrival alert
+              <button type="button" className="btn-primary mb-4 w-full" onClick={() => sendAlertMutation.mutate()} disabled={!incident.destinationHospitalId || sendAlertMutation.isPending || Boolean(destinationAlert)}>
+                {sendAlertMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : destinationAlert ? <CheckCircle2 className="h-4 w-4" /> : <BellRing className="h-4 w-4" />}
+                {destinationAlertFailed ? 'Alert delivery failed' : destinationAlert ? 'Alert already sent to this hospital' : 'Send pre-arrival alert'}
               </button>
             ) : null}
             {!incident.destinationHospitalId ? <p className="mb-3 text-xs text-amber-700">Select a destination hospital before sending an alert.</p> : null}
+            {destinationAlert && !destinationAlertFailed ? <p className="mb-3 text-xs text-emerald-700">A pre-arrival alert has already been sent to this hospital and cannot be sent again.</p> : null}
+            {destinationAlertFailed ? <p className="mb-3 text-xs text-amber-700">The pre-arrival alert could not be delivered. The system retries automatically; check the case timeline.</p> : null}
 
             {requestsQuery.isLoading ? <Loading label="Loading alerts…" /> : null}
             {requestsQuery.data?.notice && requestsQuery.data.data.some((r) => r.isMock) ? <div className="mb-3"><MockNotice>{requestsQuery.data.notice}</MockNotice></div> : null}

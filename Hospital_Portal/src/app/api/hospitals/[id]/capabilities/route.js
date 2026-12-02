@@ -12,7 +12,8 @@ export async function GET(_request, { params }) {
       return NextResponse.json({ success: false, error: 'Hospital not found' }, { status: 404 });
     }
     const snapshot = toCapabilitySnapshot(hospital);
-    return NextResponse.json({ success: true, ...snapshot });
+    const isMock = !(await dataStore.isMongoConnected());
+    return NextResponse.json({ success: true, ...snapshot, isMock, dataSource: isMock ? 'MOCK' : 'LIVE' });
   } catch (error) {
     console.error('GET Hospital Capabilities Error:', error);
     return NextResponse.json({ success: false, error: 'Failed to load hospital capabilities' }, { status: 500 });

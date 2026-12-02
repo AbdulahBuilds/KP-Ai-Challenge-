@@ -15,10 +15,13 @@ export async function GET(request) {
       radiusKm: searchParams.get('radiusKm') ?? 25,
       limit: searchParams.get('limit') ?? 20,
     });
+    const isMock = !(await dataStore.isMongoConnected());
     return NextResponse.json({
       success: true,
       count: results.length,
       source: 'Hospital_Portal',
+      isMock,
+      dataSource: isMock ? 'MOCK' : 'LIVE',
       hospitals: results,
     });
   } catch (error) {

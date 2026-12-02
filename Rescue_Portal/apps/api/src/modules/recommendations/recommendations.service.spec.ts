@@ -7,9 +7,13 @@ describe('RecommendationsService search radius', () => {
       search: jest.fn().mockResolvedValue({ data: [], meta: { count: 0 } }),
       searchAllAvailable: jest.fn().mockResolvedValue(searchResult),
       capabilities: jest.fn().mockResolvedValue({
-        capabilities: [],
+        capabilities: [{ code: 'SERVICE_EMERGENCY_DEPARTMENT', status: 'AVAILABLE', quantity: null, note: null }],
         observedAt: new Date(),
         expiresAt: new Date(Date.now() + 60_000),
+        isMock: searchResult.data.some((hospital) => hospital.isMock || hospital.dataSource === 'MOCK'),
+        dataSource: searchResult.data.some((hospital) => hospital.isMock || hospital.dataSource === 'MOCK')
+          ? 'MOCK'
+          : 'LIVE',
       }),
       status: jest.fn().mockReturnValue({
         adapter: 'http',
@@ -38,6 +42,18 @@ describe('RecommendationsService search radius', () => {
         ),
       },
     };
+    const ai = {
+      status: jest.fn().mockReturnValue({ adapter: 'heuristic', mode: 'rule_based' }),
+      suggestCapabilities: jest.fn().mockResolvedValue({ suggestions: [] }),
+      rankHospitals: jest.fn().mockResolvedValue({
+        orderedHospitalIds: searchResult.data.map((hospital) => hospital.externalId),
+        rationaleById: {},
+        suggestedHospitalId: searchResult.data[0]?.externalId ?? null,
+        summary: 'Nearest available hospital suggested',
+        source: 'heuristic',
+      }),
+      explainRecommendation: jest.fn().mockResolvedValue({ text: 'Closest available hospital', source: 'heuristic' }),
+    };
     const service = new RecommendationsService(
       prisma as any,
       config as any,
@@ -47,20 +63,9 @@ describe('RecommendationsService search radius', () => {
         status: { provider: 'mock-haversine', isMock: true, notice: '' },
         getRoutesWithFallback: jest.fn().mockResolvedValue([]),
       } as any,
-      {
-        status: jest.fn().mockReturnValue({ adapter: 'heuristic', mode: 'rule_based' }),
-        suggestCapabilities: jest.fn().mockResolvedValue({ suggestions: [] }),
-        rankHospitals: jest.fn().mockResolvedValue({
-          orderedHospitalIds: searchResult.data.map((hospital) => hospital.externalId),
-          rationaleById: {},
-          suggestedHospitalId: searchResult.data[0]?.externalId ?? null,
-          summary: 'Nearest available hospital suggested',
-          source: 'heuristic',
-        }),
-        explainRecommendation: jest.fn().mockResolvedValue({ text: 'Closest available hospital', source: 'heuristic' }),
-      } as any,
+      ai as any,
     );
-    return { service, hospitals, user };
+    return { service, hospitals, user, ai, prisma };
   }
 
   it('caps the radius and falls back to the nearest available hospitals', async () => {
@@ -102,5 +107,47 @@ describe('RecommendationsService search radius', () => {
     expect(result.suggestedHospitalId).toBeNull();
     expect(result.policy).toEqual(expect.objectContaining({ noPortalDataNearLocation: true }));
     expect(result.warnings.join(' ')).toMatch(/No hospitals are available/);
+  });
+
+  it('does not convert unconfirmed AI capability guesses into recommendation requirements', async () => {
+    const { service, user, ai, prisma } = buildService({ data: [] });
+    prisma.incident.findFirst.mockResolvedValue({
+      id: 'incident-1',
+      organizationId: 'org-1',
+      caseNumber: 'CASE-1',
+      latitude: 34,
+      longitude: 71,
+      requiredCapabilities: [],
+      severity: 'HIGH',
+      emergencyType: 'MEDICAL',
+      patient: { symptoms: 'chest pain' },
+    } as any);
+
+    const result = await service.generate(user, 'incident-1', {});
+
+    expect(ai.suggestCapabilities).not.toHaveBeenCalled();
+    expect(result.requiredCapabilities).toEqual([]);
+    expect(result.suggestedHospitalId).toBeNull();
+  });
+
+  it('does not recommend a seeded hospital even if the AI adapter suggests it', async () => {
+    const { service, user } = buildService({
+      data: [{
+        externalId: 'seed-hospital',
+        name: 'Seed Hospital',
+        address: 'Demo address',
+        latitude: 34.01,
+        longitude: 71.57,
+        isMock: true,
+        dataSource: 'MOCK',
+      }],
+    });
+
+    const result = await service.generate(user, 'incident-1', {});
+
+    expect(result.dataSource).toBe('MOCK');
+    expect(result.integration?.hospital).toMatchObject({ isMock: true, dataSource: 'MOCK' });
+    expect(result.suggestedHospitalId).toBeNull();
+    expect(result.warnings.join(' ')).toMatch(/Demo data/);
   });
 });

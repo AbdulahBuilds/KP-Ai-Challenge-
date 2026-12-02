@@ -23,6 +23,8 @@ interface HospitalHttpSummary {
   longitude?: number;
   phone?: string | null;
   services?: string[];
+  isMock?: boolean;
+  dataSource?: 'MOCK' | 'LIVE';
 }
 
 interface HospitalHttpAvailability {
@@ -33,7 +35,17 @@ interface HospitalHttpAvailability {
   snapshotId?: string;
   observedAt?: string;
   expiresAt?: string;
+  isMock?: boolean;
+  dataSource?: 'MOCK' | 'LIVE';
+  freshnessMode?: string;
   raw?: unknown;
+}
+
+interface HospitalHttpSearchResponse {
+  data?: HospitalHttpSummary[];
+  hospitals?: HospitalHttpSummary[];
+  isMock?: boolean;
+  dataSource?: 'MOCK' | 'LIVE';
 }
 
 interface HospitalHttpRequestResult {
@@ -177,14 +189,16 @@ export class HttpHospitalAdapter implements HospitalProvider {
       ...(params.limit ? { limit: String(params.limit) } : {}),
     });
     const response = await this.request<
-      HospitalHttpSummary[] | { data?: HospitalHttpSummary[]; hospitals?: HospitalHttpSummary[] }
+      HospitalHttpSummary[] | HospitalHttpSearchResponse
     >(`/api/hospitals/search?${query.toString()}`, { method: 'GET' });
     const hospitals = Array.isArray(response) ? response : response.data ?? response.hospitals ?? [];
+    const responseIsMock = !Array.isArray(response) && (response.isMock === true || response.dataSource === 'MOCK');
     return hospitals.map((hospital) => {
       const externalId = hospital.externalId ?? hospital.id;
       if (!externalId || hospital.latitude === undefined || hospital.longitude === undefined) {
         throw new HospitalIntegrationError('Hospital Portal returned a hospital without id or coordinates', 'UPSTREAM_ERROR', false);
       }
+      const isMock = responseIsMock || hospital.isMock === true || hospital.dataSource === 'MOCK';
       return {
         externalId,
         name: hospital.name ?? externalId,
@@ -194,8 +208,8 @@ export class HttpHospitalAdapter implements HospitalProvider {
         longitude: hospital.longitude,
         phone: hospital.phone ?? null,
         services: hospital.services ?? [],
-        isMock: false,
-        dataSource: 'LIVE',
+        isMock,
+        dataSource: isMock ? 'MOCK' : 'LIVE',
       };
     });
   }
@@ -240,8 +254,11 @@ export class HttpHospitalAdapter implements HospitalProvider {
       sourceResponseId: data.snapshotId ?? `${hospitalExternalId}:${observedAt.toISOString()}`,
       observedAt,
       expiresAt,
-      isMock: false,
-      dataSource: 'LIVE',
+      isMock: data.isMock === true || data.dataSource === 'MOCK' || data.freshnessMode === 'DEMO_SNAPSHOT_REFRESHED_ON_READ',
+      dataSource:
+        data.isMock === true || data.dataSource === 'MOCK' || data.freshnessMode === 'DEMO_SNAPSHOT_REFRESHED_ON_READ'
+          ? 'MOCK'
+          : 'LIVE',
       raw: data.raw ?? data,
     };
   }

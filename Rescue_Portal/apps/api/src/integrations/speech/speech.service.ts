@@ -19,7 +19,7 @@ export interface TranscriptionResult {
 }
 
 const TRANSCRIPTION_PROMPT =
-  'Rescue 1122 emergency intake in Khyber Pakhtunkhwa, Pakistan. Transcribe the spoken words exactly. Keep patient names, ages, symptoms, injuries, treatments, equipment, and local place names such as Peshawar, Kohat, Abbottabad and Morris Jirga.';
+  'Rescue 1122 emergency intake in Khyber Pakhtunkhwa, Pakistan. Transcribe every spoken word exactly and completely, with punctuation, without summarizing, editing, translating, or omitting anything. Preserve patient names, ages, genders, symptoms, injuries, treatments, medicines, equipment, and local place names such as Peshawar, Kohat, Abbottabad, Mardan and Morris Jirga exactly as spoken. If the speaker uses Urdu or Pashto words, keep them (Pakistani Roman Urdu is acceptable for Urdu).';
 
 @Injectable()
 export class SpeechService {

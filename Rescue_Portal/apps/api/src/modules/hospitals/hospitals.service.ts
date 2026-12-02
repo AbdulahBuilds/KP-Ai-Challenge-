@@ -59,6 +59,7 @@ const STATUS_EVENTS: Partial<Record<ExternalHospitalRequestStatus, CaseEventType
 @Injectable()
 export class HospitalsService {
   private readonly logger = new Logger(HospitalsService.name);
+  private readonly inFlightDeliveries = new Map<string, Promise<void>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -498,6 +499,16 @@ export class HospitalsService {
   }
 
   async deliverRequest(requestId: string): Promise<void> {
+    const inFlight = this.inFlightDeliveries.get(requestId);
+    if (inFlight) return inFlight;
+    const task = this.performDelivery(requestId).finally(() => {
+      this.inFlightDeliveries.delete(requestId);
+    });
+    this.inFlightDeliveries.set(requestId, task);
+    return task;
+  }
+
+  private async performDelivery(requestId: string): Promise<void> {
     const request = await this.prisma.hospitalRequest.findUnique({ where: { id: requestId } });
     if (!request || request.status === 'CANCELLED' || request.sentAt) return;
     if (request.attemptCount >= 8) {

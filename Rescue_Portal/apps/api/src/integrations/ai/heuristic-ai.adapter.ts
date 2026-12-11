@@ -363,7 +363,6 @@ export class HeuristicAiAdapter implements AiProvider {
         add('treatmentProvided');
       }
       if (
-        !fields.treatmentProvided.includes(sentence.trim()) &&
         containsAny(sentence, ['need', 'needs', 'require', 'requires', 'ventilator', 'icu', 'ct scan', 'equipment', 'facility', 'blood bank', 'dialysis', 'resource', 'وینټیلیټر', 'د وینې بانک', 'اکسیجن', 'ډایالیز'])
       ) {
         add('resourceNeeds');

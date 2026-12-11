@@ -67,6 +67,23 @@ export interface Patient {
   notes?: string | null;
 }
 
+export interface StructuredIncidentNarrative {
+  normalizedTranscript: string;
+  symptoms: string;
+  injuries: string;
+  suspectedCondition: string;
+  treatmentProvided: string;
+  notes: string;
+  resourceNeeds: string;
+  patientName: string | null;
+  age: number | null;
+  gender: string | null;
+  emergencyType: EmergencyType | null;
+  severity: Severity | null;
+  address: string | null;
+  capabilities: string[];
+}
+
 export interface CaseEvent {
   id: string;
   type: string;

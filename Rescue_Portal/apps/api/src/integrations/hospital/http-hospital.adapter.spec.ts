@@ -52,6 +52,8 @@ describe('HttpHospitalAdapter', () => {
       jsonResponse({
         success: true,
         source: 'Hospital_Portal',
+        isMock: true,
+        dataSource: 'MOCK',
         hospitals: [
           {
             id: 'lrh-peshawar',
@@ -68,7 +70,7 @@ describe('HttpHospitalAdapter', () => {
     const result = await adapter.searchHospitals({ latitude: 34.0106, longitude: 71.5688 });
 
     expect(result).toHaveLength(1);
-    expect(result[0]).toMatchObject({ externalId: 'lrh-peshawar', dataSource: 'LIVE' });
+    expect(result[0]).toMatchObject({ externalId: 'lrh-peshawar', dataSource: 'MOCK', isMock: true });
   });
 
   it('uses upstream freshness timestamps from the portal', async () => {

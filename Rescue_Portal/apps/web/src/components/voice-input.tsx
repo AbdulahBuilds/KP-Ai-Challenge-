@@ -2,6 +2,7 @@
 
 import { AlertCircle, Loader2, Mic, MicOff } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { ApiError, api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -92,6 +93,7 @@ export function VoiceInput({
   onListeningChange,
 }: VoiceInputProps) {
   const inputId = useId();
+  const toastId = useId();
   const [supported, setSupported] = useState<boolean | null>(null);
   const [secureContext, setSecureContext] = useState<boolean | null>(null);
   const [state, setState] = useState<VoiceState>('idle');
@@ -111,10 +113,10 @@ export function VoiceInput({
     if (error) return error;
     if (supported === false) return 'Voice input needs a browser with MediaRecorder. Chrome, Edge and Firefox work; you can type manually.';
     if (secureContext === false) return 'Voice input requires HTTPS or localhost. Open this app on localhost/HTTPS or type manually.';
-    if (state === 'recording') return 'Listening and writing continuously. Press Stop when you finish speaking.';
-    if (state === 'finalizing') return 'Improving the whole transcript with Groq Whisper for accuracy…';
+    if (state === 'recording') return 'Listening… keep speaking until you finish. Speak clearly and a little louder so every word is captured.';
+    if (state === 'finalizing') return 'Checking the whole recording with Groq Whisper for the most accurate transcript…';
     if (lastModel) return `Final transcript checked with ${lastModel}. Review it before submitting.`;
-    return 'Voice writes as you speak, then corrects the full transcript with Groq Whisper. Review it before submitting.';
+    return 'Voice writes as you speak, then re-checks the full recording with Groq Whisper for maximum accuracy. Review it before submitting.';
   }, [error, lastModel, secureContext, state, supported]);
 
   useEffect(() => {
@@ -156,6 +158,20 @@ export function VoiceInput({
   useEffect(() => {
     onListeningChange?.(state !== 'idle');
   }, [onListeningChange, state]);
+
+  useEffect(() => {
+    if (state === 'recording') {
+      toast('Keep speaking — we are writing everything until you stop. Please speak clearly and a bit louder.', {
+        id: toastId,
+        duration: Infinity,
+      });
+    } else {
+      toast.dismiss(toastId);
+    }
+    return () => {
+      toast.dismiss(toastId);
+    };
+  }, [state, toastId]);
 
   const transcribeBlob = useCallback(async (blob: Blob, mimeType: string) => {
     const audioBase64 = await blobToBase64(blob);
@@ -243,14 +259,22 @@ export function VoiceInput({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
       });
       if (sessionRef.current !== session) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
       const mimeType = pickMimeType();
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const recorder = new MediaRecorder(stream, {
+        ...(mimeType ? { mimeType } : {}),
+        audioBitsPerSecond: 128_000,
+      });
       recorderRef.current = recorder;
       streamRef.current = stream;
       recorder.ondataavailable = (event) => {

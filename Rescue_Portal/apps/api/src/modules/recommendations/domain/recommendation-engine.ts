@@ -121,7 +121,7 @@ function clamp(value: number, min = 0, max = 1): number {
 /**
  * Eligibility is evaluated before ranking. A hospital is only ELIGIBLE when
  * every required capability is explicitly AVAILABLE and the data is FRESH.
- * Unknown or stale capability data can never produce an ELIGIBLE result.
+ * Unknown, stale, or simulated capability data can never produce an ELIGIBLE result.
  */
 export function evaluateCandidate(
   candidate: RecommendationCandidate,
@@ -159,7 +159,10 @@ export function evaluateCandidate(
   });
 
   let eligibility: EligibilityStatus;
-  if (required.length === 0) {
+  if (candidate.isMock) {
+    eligibility = 'UNCONFIRMED';
+    reasons.push('Hospital availability is simulated and cannot confirm suitability for dispatch.');
+  } else if (required.length === 0) {
     eligibility = 'UNCONFIRMED';
     reasons.push('No required capabilities were specified; a dispatcher must confirm hospital suitability.');
   } else if (missing.length > 0) {

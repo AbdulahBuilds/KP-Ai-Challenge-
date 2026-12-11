@@ -80,25 +80,6 @@ export class RecommendationsService {
     const incident = await this.findIncident(user, incidentId);
     const requiredCapabilities = this.capabilityList(dto.requiredCapabilities, incident.requiredCapabilities);
     const notes = dto.notes?.trim() || null;
-    const clinicalContext = [
-      incident.emergencyType,
-      incident.severity,
-      incident.patient?.suspectedCondition,
-      incident.patient?.symptoms,
-      incident.patient?.injuries,
-      incident.patient?.treatmentProvided,
-      incident.patient?.notes,
-      notes,
-    ].filter((value): value is string => Boolean(value?.trim())).join('\n');
-    if (clinicalContext && requiredCapabilities.length === 0) {
-      const suggested = await this.ai.suggestCapabilities(clinicalContext);
-      for (const code of suggested.suggestions
-        .filter((item) => item.confidence >= 0.65)
-        .slice(0, 3)
-        .map((item) => item.code)) {
-        if (CAPABILITY_CODES.has(code) && !requiredCapabilities.includes(code)) requiredCapabilities.push(code);
-      }
-    }
     const maxRadiusKm = Number(this.config.get<string>('RECOMMENDATION_MAX_RADIUS_KM', '100')) || 100;
     const searchRadiusKm = Math.min(dto.searchRadiusKm ?? 30, maxRadiusKm);
     const maxAgeSeconds = Number(this.config.get<string>('HOSPITAL_DATA_MAX_AGE_SECONDS', '300'));
@@ -246,10 +227,24 @@ export class RecommendationsService {
       nearestAvailableDistanceKm: hospitals[0]?.distanceKm ?? null,
       noPortalDataNearLocation: noAvailableHospitals,
     };
-    const hospitalIntegration = this.hospitals.status();
+    const hospitalProviderStatus = this.hospitals.status();
+    const hasMockRecords = explained.some((evaluation) => evaluation.isMock);
+    const hospitalIntegrationIsMock = hasMockRecords || (explained.length === 0 && hospitalProviderStatus.isMock);
+    const dataSource: 'MOCK' | 'LIVE' = hospitalIntegrationIsMock ? 'MOCK' : 'LIVE';
+    const hospitalIntegration = {
+      ...hospitalProviderStatus,
+      isMock: hospitalIntegrationIsMock,
+      dataSource,
+      notice: hospitalIntegrationIsMock
+        ? 'Demo data: hospital records are seeded or simulated and are not confirmed live availability.'
+        : hospitalProviderStatus.notice,
+    };
     const mapsStatus = this.maps.status;
-    const dataSource = hospitalIntegration.isMock ? 'MOCK' : 'LIVE';
-    const suggested = explained.find((evaluation) => evaluation.hospitalExternalId === ranking.suggestedHospitalId) ?? null;
+    const suggested =
+      evaluations.find(
+        (evaluation) =>
+          evaluation.hospitalExternalId === ranking.suggestedHospitalId && evaluation.eligibility === 'ELIGIBLE',
+      ) ?? evaluations.find((evaluation) => evaluation.eligibility === 'ELIGIBLE') ?? null;
     const recommendedCapabilities = suggested?.matchedCapabilities.map(capabilityLabel) ?? [];
     const recommendationDistance = suggested?.distanceKm === null || suggested?.distanceKm === undefined
       ? 'distance unavailable'
@@ -261,7 +256,7 @@ export class RecommendationsService {
       ? `Nearest eligible hospital for this ${incident.emergencyType.toLowerCase()} / ${incident.severity.toLowerCase()} case. Required facilities confirmed available on fresh hospital data: ${recommendedCapabilities.join(', ')}. It is ${recommendationDistance}${recommendationEta}.`
       : null;
     const aiSuggestion = {
-      hospitalExternalId: ranking.suggestedHospitalId,
+      hospitalExternalId: suggested?.hospitalExternalId ?? null,
       hospitalName: suggested?.hospitalName ?? null,
       summary: suggested
         ? `One hospital is recommended: ${suggested.hospitalName}, the nearest hospital with all required capabilities confirmed on fresh data.`

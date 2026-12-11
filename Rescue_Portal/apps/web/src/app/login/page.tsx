@@ -18,7 +18,7 @@ export default function LoginPage() {
   const isFormValid = email.trim().length > 0 && password.length > 0;
 
   useEffect(() => {
-    if (!loading && user) router.replace('/incidents');
+    if (!loading && user) router.replace('/incidents/new');
   }, [loading, user, router]);
 
   async function onSubmit(event: FormEvent) {
@@ -28,7 +28,7 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       await login(email.trim(), password);
-      router.replace('/incidents');
+      router.replace('/incidents/new');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to sign in.');
     } finally {

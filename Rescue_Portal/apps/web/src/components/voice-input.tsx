@@ -1,7 +1,7 @@
 'use client';
 
-import { AlertCircle, Loader2, Mic, MicOff } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Loader2, Mic, MicOff, Square } from 'lucide-react';
+import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ApiError, api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -14,6 +14,10 @@ interface VoiceInputProps {
   required?: boolean;
   language?: string;
   hint?: string;
+  variant?: 'default' | 'chatgpt';
+  footerLeft?: ReactNode;
+  footerRight?: ReactNode;
+  onSubmitShortcut?: () => void;
   onCaptureComplete?: (value: string) => void;
   onListeningChange?: (listening: boolean) => void;
 }
@@ -88,10 +92,15 @@ export function VoiceInput({
   required,
   language = 'en-US',
   hint,
+  variant = 'default',
+  footerLeft,
+  footerRight,
+  onSubmitShortcut,
   onCaptureComplete,
   onListeningChange,
 }: VoiceInputProps) {
   const inputId = useId();
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [supported, setSupported] = useState<boolean | null>(null);
   const [secureContext, setSecureContext] = useState<boolean | null>(null);
   const [state, setState] = useState<VoiceState>('idle');
@@ -289,6 +298,111 @@ export function VoiceInput({
   }, []);
 
   const busy = state !== 'idle';
+
+  useEffect(() => {
+    if (variant !== 'chatgpt') return;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 84), 280)}px`;
+  }, [value, variant]);
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (variant !== 'chatgpt' || !onSubmitShortcut) return;
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      onSubmitShortcut();
+    }
+  }
+
+  if (variant === 'chatgpt') {
+    const showStatus = Boolean(error || supported === false || secureContext === false || busy || lastModel);
+    return (
+      <div>
+        <div
+          className={cn(
+            'rounded-[26px] border bg-white px-4 pt-3.5 pb-3 shadow-[0_4px_24px_rgba(15,23,42,0.06)] transition-all',
+            busy
+              ? 'border-red-300 ring-4 ring-red-500/10'
+              : 'border-slate-200/90 focus-within:border-slate-300 focus-within:shadow-[0_8px_30px_rgba(15,23,42,0.09)]',
+          )}
+        >
+          <label htmlFor={inputId} className="sr-only">
+            {label}
+          </label>
+          <textarea
+            ref={textareaRef}
+            id={inputId}
+            rows={rows}
+            required={required}
+            value={value}
+            readOnly={busy}
+            placeholder={placeholder}
+            onKeyDown={handleKeyDown}
+            onChange={(event) => onChange(event.target.value)}
+            className="w-full resize-none border-0 bg-transparent px-1 text-[15px] leading-relaxed text-slate-900 outline-none placeholder:text-slate-400 disabled:opacity-60"
+          />
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex min-w-0 items-center gap-2">{footerLeft}</div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => (state === 'recording' ? stop() : void start())}
+                disabled={supported !== true || secureContext !== true || state === 'finalizing'}
+                title={
+                  state === 'finalizing'
+                    ? 'Finalizing transcript…'
+                    : state === 'recording'
+                      ? 'Stop voice input'
+                      : 'Dictate with voice'
+                }
+                aria-pressed={state === 'recording'}
+                aria-label={state === 'recording' ? `Stop voice input for ${label}` : `Start voice input for ${label}`}
+                className={cn(
+                  'inline-flex h-9 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-45',
+                  state === 'recording'
+                    ? 'gap-1.5 bg-red-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-red-700'
+                    : state === 'finalizing'
+                      ? 'w-9 bg-slate-100 text-slate-600'
+                      : 'w-9 text-slate-500 hover:bg-slate-100 hover:text-slate-900',
+                )}
+              >
+                {state === 'finalizing' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : state === 'recording' ? (
+                  <>
+                    <Square className="h-3 w-3 fill-current" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <Mic className="h-[18px] w-[18px]" />
+                )}
+              </button>
+              {footerRight}
+            </div>
+          </div>
+        </div>
+
+        {showStatus ? (
+          <div
+            aria-live="polite"
+            className={cn(
+              'mt-2.5 flex items-center justify-center gap-2 text-xs',
+              error ? 'text-amber-700' : busy ? 'text-red-600 font-medium' : 'text-emerald-700',
+            )}
+          >
+            {error || supported === false || secureContext === false ? (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            ) : busy ? (
+              <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-500" />
+            ) : null}
+            <span>{status}</span>
+          </div>
+        ) : null}
+        <p className="sr-only">Voice language: {language}. Additional languages can be configured.</p>
+      </div>
+    );
+  }
 
   return (
     <div>

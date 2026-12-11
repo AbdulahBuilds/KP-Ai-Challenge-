@@ -118,6 +118,7 @@ export class IncidentsService {
                 },
               },
             },
+            include: { patient: true },
           });
           return incident;
         }, { maxWait: 5000, timeout: 15000 });
@@ -135,9 +136,9 @@ export class IncidentsService {
             intakeSource: narrative ? 'narrative_ai' : 'structured',
           },
         });
-        const recommendation = await this.recommendations.generateAfterSubmission(user, created.id);
+        const recommendation = await this.recommendations.generateAfterSubmission(user, created.id, created);
         if (recommendation) {
-          await this.sendAutomaticPreArrivalAlert(user, created.id, recommendation as AutoRecommendationResult);
+          await this.sendAutomaticPreArrivalAlert(user, created, recommendation as AutoRecommendationResult);
         } else {
           await this.prisma.caseEvent.create({
             data: {
@@ -282,7 +283,7 @@ export class IncidentsService {
 
   private async sendAutomaticPreArrivalAlert(
     user: AuthUser,
-    incidentId: string,
+    incident: Parameters<HospitalsService['selectAndRequestAutomaticAlert']>[1],
     recommendation: AutoRecommendationResult,
   ): Promise<void> {
     const suggested = recommendation.results.find(
@@ -295,7 +296,7 @@ export class IncidentsService {
     if (!topEligible) {
       await this.prisma.caseEvent.create({
         data: {
-          incidentId,
+          incidentId: incident.id,
           type: 'NOTE_ADDED',
           message: 'No hospital with confirmed capability data was available for an automatic pre-arrival alert. Select a destination manually.',
           actorId: user.id,
@@ -310,33 +311,19 @@ export class IncidentsService {
         : undefined;
 
     try {
-      await this.hospitals.selectDestination(user, {
-        incidentId,
+      await this.hospitals.selectAndRequestAutomaticAlert(user, incident, {
         hospitalExternalId: topEligible.hospitalExternalId,
         hospitalName: topEligible.hospitalName,
         recommendationId: recommendation.id,
-        reason: 'Automatically selected as the top eligible recommendation for this emergency case.',
-      });
-      await this.hospitals.requestEmergency(user, incidentId, {
-        hospitalExternalId: topEligible.hospitalExternalId,
-        hospitalName: topEligible.hospitalName,
         etaMinutes,
         requiredCapabilities: topEligible.requiredCapabilities,
-        idempotencyKey: `auto:${incidentId}:${topEligible.hospitalExternalId}`,
-      });
-      await this.prisma.caseEvent.create({
-        data: {
-          incidentId,
-          type: 'NOTE_ADDED',
-          message: `Automatic pre-arrival alert sent to ${topEligible.hospitalName} from the post-submission recommendation.`,
-          actorId: user.id,
-        },
+        reason: 'Automatically selected as the top eligible recommendation for this emergency case.',
       });
     } catch (error) {
-      this.logger.warn(`Automatic pre-arrival alert failed for case ${incidentId}: ${(error as Error).message}`);
+      this.logger.warn(`Automatic pre-arrival alert failed for case ${incident.id}: ${(error as Error).message}`);
       await this.prisma.caseEvent.create({
         data: {
-          incidentId,
+          incidentId: incident.id,
           type: 'NOTE_ADDED',
           message: `Automatic pre-arrival alert could not be sent: ${(error as Error).message}. Send it manually from the case page.`,
           actorId: user.id,
@@ -365,11 +352,16 @@ export class IncidentsService {
     narrative: string | null,
   ): PatientDetailsDto | undefined {
     if (!provided && !extracted) return undefined;
+    const normalizedNarrative = narrative?.trim().toLowerCase() ?? '';
+    const extraNotes =
+      extracted?.notes && extracted.notes.trim().toLowerCase() !== normalizedNarrative
+        ? `Other reported details: ${extracted.notes}`
+        : '';
     const narrativeNotes = narrative
       ? [
           `Patient narrative: ${narrative}`,
           extracted?.resourceNeeds ? `AI-detected required resources: ${extracted.resourceNeeds}` : '',
-          extracted?.notes ? `Other reported details: ${extracted.notes}` : '',
+          extraNotes,
           provided?.notes ? `Additional notes: ${provided.notes}` : '',
         ]
           .filter(Boolean)

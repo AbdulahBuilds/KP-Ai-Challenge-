@@ -60,7 +60,7 @@ describe('RecommendationsService search radius', () => {
         explainRecommendation: jest.fn().mockResolvedValue({ text: 'Closest available hospital', source: 'heuristic' }),
       } as any,
     );
-    return { service, hospitals, user };
+    return { service, hospitals, user, prisma };
   }
 
   it('caps the radius and falls back to the nearest available hospitals', async () => {
@@ -102,5 +102,36 @@ describe('RecommendationsService search radius', () => {
     expect(result.suggestedHospitalId).toBeNull();
     expect(result.policy).toEqual(expect.objectContaining({ noPortalDataNearLocation: true }));
     expect(result.warnings.join(' ')).toMatch(/No hospitals are available/);
+  });
+
+  it('uses fastIntake in generateAfterSubmission to skip AI ranking/explanations and incident re-fetch', async () => {
+    const { service, hospitals, user, prisma } = buildService({
+      data: Array.from({ length: 15 }, (_, index) => ({
+        externalId: `hosp-${index + 1}`,
+        name: `Hospital ${index + 1}`,
+        address: 'City',
+        latitude: 34.01,
+        longitude: 71.56,
+        isMock: false,
+        dataSource: 'LIVE',
+      })),
+    });
+
+    const passedIncident = {
+      id: 'incident-1',
+      organizationId: 'org-1',
+      caseNumber: 'CASE-1',
+      latitude: 34,
+      longitude: 71,
+      requiredCapabilities: [],
+      severity: 'HIGH',
+      emergencyType: 'MEDICAL',
+    };
+
+    const result = await service.generateAfterSubmission(user, 'incident-1', passedIncident);
+
+    expect(result).not.toBeNull();
+    expect(prisma.incident.findFirst).not.toHaveBeenCalled();
+    expect(hospitals.capabilities).toHaveBeenCalledTimes(10);
   });
 });

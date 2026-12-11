@@ -180,25 +180,37 @@ const SEVERITY_PATTERNS: Array<{ severity: DetectedSeverity; pattern: RegExp }> 
   { severity: 'LOW', pattern: /\b(?:minor|stable|low priority|\blow\b|مستحکم)\b/iu },
 ];
 
+function toTitleCase(name: string): string {
+  return name.replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+const NON_NAME_WORDS = /^(?:the|a|an|patient|name|mareez|unknown|unidentified|road|traffic|car|bike|bus|accident|severe|critical|moderate|minor|male|female|man|woman|boy|girl|child|baby|elderly|ناروغ|مریض)\b/iu;
+
 function extractPatientName(text: string): string | null {
+  const boundary = '(?=\\s*(?:,|\\.|;|\\n|\\b(?:age|ages|aged|year|years|yrs|is|has|had|with|who|from|in|at|suffering|injured|male|female|man|woman|boy|girl)\\b|$))';
   const patterns = [
-    /\b(?:patient(?:\s+name)?|name)\s*(?:is|:|=)?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})/,
-    /\b(?:mareez|mareezah)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})/,
+    new RegExp(`\\b(?:patient(?:'s)?(?:\\s+name)?|name)\\s*(?:is|:|=)\\s*([a-z]+(?:\\s+[a-z]+){0,2}?)${boundary}`, 'iu'),
+    new RegExp(`\\b(?:named|called)\\s+([a-z]+(?:\\s+[a-z]+){0,2}?)${boundary}`, 'iu'),
+    new RegExp(`\\bpatient\\s+([a-z]+(?:\\s+[a-z]+){0,2}?)${boundary}`, 'iu'),
+    /^([a-z]+(?:\s+[a-z]+){0,2})\s*,\s*(?:\d{1,3}\b|age|ages|aged|male|female)/iu,
+    /\b(?:mareez|mareezah)\s+([a-z]+(?:\s+[a-z]+){0,2})/iu,
     /\b(?:mareez\s*(?:ka\s*)?naam|naam)\s*(?:hai|is|:|=)?\s*([^\n.!?،۔]{2,60})/iu,
     /(?:ناروغ|مریض)\s*(?:ناو|نام|نوم)\s*(?:دی|hai|:|=)?\s*([^\n.!?،۔]{2,60})/iu,
     /(?:ناروغ|مریض)\s+([آ-ی]{2,30}(?:\s+[آ-ی]{2,30}){0,2})/u,
   ];
   for (const pattern of patterns) {
     const name = cleanExtracted(text.match(pattern)?.[1], 60);
-    if (name && !/^(?:the|patient|name|mareez|ناروغ|مریض)\b/iu.test(name)) return name;
+    if (name && !NON_NAME_WORDS.test(name)) {
+      return /[a-z]/i.test(name) ? toTitleCase(name) : name;
+    }
   }
   return null;
 }
 
 function extractAge(text: string): number | null {
   const patterns = [
-    /\bage\s*(?:is|:|=)?\s*(\d{1,3})\b/iu,
-    /\b(\d{1,3})\s*(?:years?\s*old|year\s*old|yrs?|saal|sal)\b/iu,
+    /\b(?:age|ages|aged)\s*(?:is|:|=)?\s*(\d{1,3})\b/iu,
+    /\b(\d{1,3})[\s-]*(?:years?(?:[\s-]*old)?|yrs?|saal|sal)\b/iu,
     /\b(?:umr|عمر)\s*(?:is|:|=)?\s*(\d{1,3})\b/iu,
   ];
   for (const pattern of patterns) {
@@ -347,10 +359,13 @@ export class HeuristicAiAdapter implements AiProvider {
       if (containsAny(sentence, ['condition', 'conscious', 'unconscious', 'unresponsive', 'stable', 'critical', 'halat', 'behosh', 'hosh', 'حالت', 'هوښیار', 'بېهوښه', 'ناکرار'])) {
         add('suspectedCondition');
       }
-      if (containsAny(sentence, ['treatment', 'treated', 'administered', 'provided', 'first aid', 'medication', 'medicine', 'bandage', 'dawa', 'ilaaj', 'ilaj', 'alaj', 'درملنه', 'درمل', 'اکسیجن ورکړل'])) {
+      if (containsAny(sentence, ['treatment', 'treated', 'administered', 'provided', 'applied', 'given', 'aspirin', 'paracetamol', 'saline', 'cpr', 'intubated', 'splint', 'first aid', 'medication', 'medicine', 'bandage', 'dawa', 'ilaaj', 'ilaj', 'alaj', 'درملنه', 'درمل', 'اکسیجن ورکړل'])) {
         add('treatmentProvided');
       }
-      if (containsAny(sentence, ['ventilator', 'icu', 'equipment', 'facility', 'blood bank', 'dialysis', 'oxygen', 'resource', 'وینټیلیټر', 'د وینې بانک', 'اکسیجن', 'ډایالیز'])) {
+      if (
+        !fields.treatmentProvided.includes(sentence.trim()) &&
+        containsAny(sentence, ['need', 'needs', 'require', 'requires', 'ventilator', 'icu', 'ct scan', 'equipment', 'facility', 'blood bank', 'dialysis', 'resource', 'وینټیلیټر', 'د وینې بانک', 'اکسیجن', 'ډایالیز'])
+      ) {
         add('resourceNeeds');
       }
       if (!classified) fields.notes.push(sentence.trim());

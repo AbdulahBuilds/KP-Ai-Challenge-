@@ -1,8 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Crosshair, Loader2, Save, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Activity, ArrowUp, Car, ClipboardList, HeartPulse, Loader2, MapPin, RefreshCw, Sparkles, Wind } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import {
   getCurrentLocation,
@@ -11,9 +12,32 @@ import {
 } from '@/lib/geolocation';
 import { useAuth } from '@/lib/auth-context';
 import { PERMISSIONS } from '@/lib/constants';
-import { hasPermission } from '@/lib/utils';
-import { ErrorBox, PageHeader } from '@/components/ui';
+import { cn, hasPermission } from '@/lib/utils';
+import { ErrorBox } from '@/components/ui';
 import { VoiceInput } from '@/components/voice-input';
+
+const QUICK_PROMPTS = [
+  {
+    label: 'Road accident',
+    icon: Car,
+    text: '32-year-old male named Ahmed from a road traffic accident. Chest pain, fractured right leg, active bleeding, barely conscious. Oxygen and bandage applied. Needs ventilator, CT scan, and orthopaedic surgeon. Location: near Peshawar Mor.',
+  },
+  {
+    label: 'Chest pain / Cardiac',
+    icon: HeartPulse,
+    text: '58-year-old male with severe crushing chest pain radiating to left arm, sweating, BP 90/60, pulse 112. Aspirin given. Needs ECG, cardiac troponin, and CCU / cardiologist.',
+  },
+  {
+    label: 'Respiratory distress',
+    icon: Wind,
+    text: '45-year-old female with acute shortness of breath, SpO2 84%, wheezing and cyanosis. High-flow oxygen started. Needs nebulizer, ABG, and ICU / pulmonology.',
+  },
+  {
+    label: 'Fall / Head trauma',
+    icon: Activity,
+    text: '24-year-old male fell from second floor, brief loss of consciousness, scalp laceration, GCS 12. Cervical collar applied. Needs urgent head CT and neurosurgery.',
+  },
+] as const;
 
 export default function NewIncidentPage() {
   const router = useRouter();
@@ -61,8 +85,9 @@ export default function NewIncidentPage() {
     void locate();
   }, [locate]);
 
-  async function onSubmit(event: FormEvent) {
-    event.preventDefault();
+  const formRef = useRef<HTMLFormElement | null>(null);
+
+  async function submitIncident() {
     setError('');
     if (!narrative.trim()) {
       setError('Explain the patient details in the text box or dictate them with the microphone.');
@@ -91,81 +116,142 @@ export default function NewIncidentPage() {
     }
   }
 
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    void submitIncident();
+  }
+
   if (user && !hasPermission(user, PERMISSIONS.INCIDENT_CREATE)) {
     return <ErrorBox message="You do not have permission to create emergency cases." />;
   }
 
+  const canSend = Boolean(narrative.trim()) && !submitting && !voiceListening;
+
+  const locationPill = (
+    <button
+      type="button"
+      onClick={() => {
+        void locate();
+      }}
+      disabled={locating}
+      title={location ? 'Click to refresh GPS location' : 'Capture device GPS location'}
+      className={cn(
+        'inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60',
+        location
+          ? 'border-emerald-200/80 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
+          : 'border-amber-200 bg-amber-50/80 text-amber-800 hover:bg-amber-100/80',
+      )}
+    >
+      {locating ? (
+        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+      ) : (
+        <MapPin className="h-3.5 w-3.5 shrink-0" />
+      )}
+      <span className="truncate">
+        {locating
+          ? 'Locating…'
+          : location
+            ? `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}${location.accuracyMeters === null ? '' : ` (±${Math.round(location.accuracyMeters)}m)`}`
+            : 'Enable location'}
+      </span>
+      {location && !locating ? <RefreshCw className="h-3 w-3 shrink-0 opacity-60" /> : null}
+    </button>
+  );
+
+  const sendButton = (
+    <button
+      type="submit"
+      disabled={!canSend}
+      title={voiceListening ? 'Finish voice recording first' : 'Create emergency case'}
+      aria-label="Create emergency case"
+      className={cn(
+        'inline-flex h-9 w-9 items-center justify-center rounded-full transition-all',
+        canSend
+          ? 'bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 active:scale-95'
+          : 'cursor-not-allowed bg-slate-200 text-slate-400',
+      )}
+    >
+      {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-[18px] w-[18px]" />}
+    </button>
+  );
+
   return (
-    <div className="mx-auto max-w-4xl">
-      <PageHeader
-        eyebrow="Emergency intake"
-        title="New emergency case"
-        description="Describe the patient once, in your own words. Type or dictate below; AI extracts the clinical fields, recommends the nearest suitable hospital and sends the alert automatically."
-      />
+    <div className="mx-auto flex min-h-[calc(100vh-8.5rem)] max-w-3xl flex-col justify-center py-4 sm:py-8">
+      <div className="mb-7 text-center">
+        <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary shadow-sm ring-1 ring-primary/15">
+          <Sparkles className="h-5 w-5" />
+        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
+          What&apos;s the emergency?
+        </h1>
+        <p className="mx-auto mt-2 max-w-xl text-sm text-muted-foreground">
+          Describe the patient once, by typing or voice. AI extracts the clinical fields, matches the nearest suitable hospital, and sends the alert.
+        </p>
+      </div>
 
       {locationError ? <div className="mb-4"><ErrorBox message={locationError} /></div> : null}
       {error ? <div className="mb-4"><ErrorBox message={error} /></div> : null}
 
-      <form onSubmit={onSubmit} className="card-surface p-5 sm:p-7">
-        <div className="mb-4 flex items-start justify-between gap-3">
-          <div>
-            <h2 className="font-semibold text-slate-900">Tell us what is happening</h2>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              One message is enough. Include the patient&apos;s name, age, symptoms, injury, treatment already given,
-              equipment needed and a landmark.
-            </p>
-          </div>
-          <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-primary/10 px-3 py-1 text-[11px] font-semibold text-primary sm:inline-flex">
-            <Sparkles className="h-3.5 w-3.5" />
-            AI intake
-          </span>
-        </div>
-
+      <form ref={formRef} onSubmit={onSubmit} className="w-full">
         <VoiceInput
+          variant="chatgpt"
           label="Patient details"
           value={narrative}
           onChange={setNarrative}
           language={voiceLanguage}
-          rows={11}
+          rows={3}
           required
-          placeholder="Example: A 32-year-old male named Ahmed was in a road accident. He has chest pain and a fractured leg, is bleeding and barely conscious. We gave oxygen and bandaged the wound. He needs a ventilator, CT scan and an orthopaedic surgeon. Location: near Peshawar Morris Jirga."
+          placeholder="Describe patient name, age, symptoms, injury, vitals, treatment given, equipment needed, and landmark…"
+          footerLeft={locationPill}
+          footerRight={sendButton}
+          onSubmitShortcut={() => {
+            if (canSend) void submitIncident();
+          }}
           onCaptureComplete={() =>
-            setVoiceNotice('Voice transcript written continuously and corrected by Groq Whisper. Check it word-for-word before submitting; AI will extract the clinical fields on submit.')
+            setVoiceNotice('Transcript refined with Groq Whisper — review before sending.')
           }
           onListeningChange={setVoiceListening}
-          hint="Voice writes text while you speak, then improves the full transcript with Groq Whisper through the secure Rescue API. No speech service is perfect, so always review the transcript before sending the case."
         />
 
-        {voiceNotice ? <p className="mt-3 text-xs font-medium text-emerald-700">{voiceNotice}</p> : null}
-        {voiceListening ? (
-          <p className="mt-2 text-xs text-amber-700">Microphone or transcription is active. Submit is paused until it finishes.</p>
+        {voiceNotice && !voiceListening ? (
+          <p className="mt-2.5 text-center text-xs font-medium text-emerald-700">{voiceNotice}</p>
         ) : null}
 
-        <div className="mt-5 flex flex-col gap-4 border-t border-slate-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="text-xs">
-            {location ? (
-              <p className="font-medium text-emerald-700">
-                Device location captured: {location.latitude.toFixed(6)}, {location.longitude.toFixed(6)}
-                {location.accuracyMeters === null ? '' : ` (±${Math.round(location.accuracyMeters)} m)`}
-              </p>
-            ) : (
-              <p className="font-medium text-amber-700">Waiting for device location permission.</p>
-            )}
-            <button
-              type="button"
-              className="mt-1 inline-flex items-center gap-1.5 font-semibold text-slate-600 hover:text-primary disabled:opacity-50"
-              onClick={() => { void locate(); }}
-              disabled={locating}
-            >
-              {locating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Crosshair className="h-3.5 w-3.5" />}
-              {locating ? 'Locating…' : location ? 'Update location' : 'Use my location'}
-            </button>
-          </div>
-          <button type="submit" className="btn-primary w-full sm:w-auto" disabled={submitting || voiceListening}>
-            {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {submitting ? 'Creating case…' : 'Create emergency case'}
-          </button>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+          {QUICK_PROMPTS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                disabled={voiceListening || submitting}
+                onClick={() => {
+                  setNarrative((prev) => (prev.trim() ? `${prev.trim()}\n${item.text}` : item.text));
+                  setError('');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-600 shadow-xs transition hover:border-primary/40 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+              >
+                <Icon className="h-3.5 w-3.5 text-primary" />
+                {item.label}
+              </button>
+            );
+          })}
         </div>
+
+        <div className="mt-4 flex justify-center">
+          <Link
+            href="/incidents"
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:border-primary/40 hover:bg-slate-50 hover:text-slate-900"
+          >
+            <ClipboardList className="h-3.5 w-3.5 text-primary" />
+            View Emergency Cases
+          </Link>
+        </div>
+
+        <p className="mt-5 text-center text-[11px] text-muted-foreground">
+          Press <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-sans text-[10px] text-slate-600">Enter</kbd> to send ·{' '}
+          <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-sans text-[10px] text-slate-600">Shift + Enter</kbd> for new line · Always verify voice transcripts.
+        </p>
       </form>
     </div>
   );

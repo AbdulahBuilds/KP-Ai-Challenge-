@@ -10,8 +10,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   CaseEventType,
+  EmergencyType,
   HospitalRequestStatus,
   Prisma,
+  Severity,
 } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -386,23 +388,30 @@ export class HospitalsService {
     };
   }
 
-  async requestEmergency(user: AuthUser, incidentId: string, dto: CreateHospitalRequestDto) {
-    const incident = await this.findIncident(user, incidentId);
-    if (!incident.destinationHospitalId) {
-      throw new BadRequestException('Select a destination hospital before sending a pre-arrival alert.');
-    }
-    if (incident.destinationHospitalId !== dto.hospitalExternalId) {
-      throw new BadRequestException('Pre-arrival alert can only be sent to the selected destination hospital.');
-    }
-    const idempotencyKey =
-      dto.idempotencyKey ?? `${incident.id}:${dto.hospitalExternalId}`;
-    const existing = await this.prisma.hospitalRequest.findUnique({ where: { idempotencyKey } });
-    if (existing) {
-      if (existing.incidentId !== incident.id) throw new BadGatewayException('Idempotency key belongs to another case');
-      return this.viewRequest(existing);
-    }
-
-    const input: HospitalEmergencyRequestInput = {
+  private buildEmergencyRequestInput(
+    incident: {
+      id: string;
+      caseNumber: string;
+      severity: Severity;
+      emergencyType: EmergencyType;
+      latitude: number;
+      longitude: number;
+      address: string | null;
+      requiredCapabilities: string[];
+      patient?: {
+        patientName?: string | null;
+        age?: number | null;
+        gender?: string | null;
+        unidentified?: boolean;
+        suspectedCondition?: string | null;
+        symptoms?: string | null;
+        injuries?: string | null;
+      } | null;
+    },
+    dto: Pick<CreateHospitalRequestDto, 'hospitalExternalId' | 'requiredCapabilities' | 'etaMinutes'>,
+    idempotencyKey: string,
+  ): HospitalEmergencyRequestInput {
+    return {
       requestId: randomUUID(),
       correlationId: randomUUID(),
       idempotencyKey,
@@ -434,6 +443,188 @@ export class HospitalsService {
       etaMinutes: dto.etaMinutes ?? null,
       requestedAt: new Date().toISOString(),
     };
+  }
+
+  /**
+   * Atomically selects the top eligible hospital and queues a pre-arrival alert
+   * for a newly created incident without redundant incident re-fetches or
+   * blocking the HTTP response on external Hospital Portal delivery.
+   */
+  async selectAndRequestAutomaticAlert(
+    user: AuthUser,
+    incident: {
+      id: string;
+      organizationId: string;
+      caseNumber: string;
+      severity: Severity;
+      emergencyType: EmergencyType;
+      latitude: number;
+      longitude: number;
+      address: string | null;
+      requiredCapabilities: string[];
+      destinationHospitalId: string | null;
+      destinationHospitalName: string | null;
+      patient?: {
+        patientName?: string | null;
+        age?: number | null;
+        gender?: string | null;
+        unidentified?: boolean;
+        suspectedCondition?: string | null;
+        symptoms?: string | null;
+        injuries?: string | null;
+      } | null;
+    },
+    params: {
+      hospitalExternalId: string;
+      hospitalName: string;
+      recommendationId: string;
+      etaMinutes?: number;
+      requiredCapabilities?: string[];
+      reason: string;
+    },
+  ) {
+    const idempotencyKey = `auto:${incident.id}:${params.hospitalExternalId}`;
+    const input = this.buildEmergencyRequestInput(
+      incident,
+      {
+        hospitalExternalId: params.hospitalExternalId,
+        requiredCapabilities: params.requiredCapabilities,
+        etaMinutes: params.etaMinutes,
+      },
+      idempotencyKey,
+    );
+    const now = new Date();
+
+    const request = await this.prisma.$transaction(async (tx) => {
+      await tx.incident.update({
+        where: { id: incident.id },
+        data: {
+          destinationHospitalId: params.hospitalExternalId,
+          destinationHospitalName: params.hospitalName,
+        },
+      });
+      await tx.hospitalRecommendation.update({
+        where: { id: params.recommendationId },
+        data: {
+          selectedHospitalId: params.hospitalExternalId,
+          selectedHospitalName: params.hospitalName,
+          selectedById: user.id,
+          selectedAt: now,
+        },
+      });
+      const created = await tx.hospitalRequest.create({
+        data: {
+          incidentId: incident.id,
+          organizationId: incident.organizationId,
+          hospitalExternalId: params.hospitalExternalId,
+          hospitalName: params.hospitalName,
+          correlationId: input.correlationId,
+          idempotencyKey,
+          requestPayload: input as unknown as Prisma.InputJsonValue,
+          requestedCapabilities: input.requiredCapabilities,
+          etaMinutes: input.etaMinutes,
+          isMock: this.provider.isMock,
+        },
+      });
+      await tx.integrationOutbox.create({
+        data: {
+          aggregateType: 'HOSPITAL_REQUEST',
+          aggregateId: created.id,
+          eventType: 'HOSPITAL_REQUEST_DISPATCH',
+          payload: { requestId: created.id } as Prisma.InputJsonValue,
+        },
+      });
+      await tx.caseEvent.createMany({
+        data: [
+          {
+            incidentId: incident.id,
+            type: 'HOSPITAL_DESTINATION_SELECTED',
+            message: `Destination hospital selected: ${params.hospitalName}`,
+            actorId: user.id,
+            metadata: {
+              hospitalExternalId: params.hospitalExternalId,
+              hospitalName: params.hospitalName,
+              previousHospitalExternalId: incident.destinationHospitalId,
+              previousHospitalName: incident.destinationHospitalName,
+              recommendationId: params.recommendationId,
+              reason: params.reason,
+              changed: false,
+            } as Prisma.InputJsonValue,
+          },
+          {
+            incidentId: incident.id,
+            type: 'HOSPITAL_NOTIFIED',
+            message: `Pre-arrival alert created for ${params.hospitalName}`,
+            actorId: user.id,
+            metadata: {
+              hospitalRequestId: created.id,
+              hospitalExternalId: params.hospitalExternalId,
+              isMock: this.provider.isMock,
+            } as Prisma.InputJsonValue,
+          },
+        ],
+      });
+      return created;
+    });
+
+    await Promise.all([
+      this.audit.record({
+        action: 'HOSPITAL_DESTINATION_SELECTED',
+        entityType: 'incident',
+        entityId: incident.id,
+        organizationId: incident.organizationId,
+        actorId: user.id,
+        before: {
+          hospitalExternalId: incident.destinationHospitalId,
+          hospitalName: incident.destinationHospitalName,
+        },
+        after: {
+          hospitalExternalId: params.hospitalExternalId,
+          hospitalName: params.hospitalName,
+          recommendationId: params.recommendationId,
+          reason: params.reason,
+          selectedBy: `${user.firstName} ${user.lastName}`.trim(),
+          selectedAt: now.toISOString(),
+        },
+      }),
+      this.audit.record({
+        action: 'HOSPITAL_PRE_ARRIVAL_ALERT_SENT',
+        entityType: 'hospital_request',
+        entityId: request.id,
+        organizationId: incident.organizationId,
+        actorId: user.id,
+        after: {
+          incidentId: incident.id,
+          hospitalExternalId: params.hospitalExternalId,
+          hospitalName: params.hospitalName,
+          isMock: this.provider.isMock,
+        },
+      }),
+    ]);
+
+    void this.deliverRequest(request.id).catch((error) => {
+      this.logger.warn(`Immediate alert delivery failed; queued for retry: ${(error as Error).message}`);
+    });
+    return this.viewRequest(request);
+  }
+
+  async requestEmergency(user: AuthUser, incidentId: string, dto: CreateHospitalRequestDto) {
+    const incident = await this.findIncident(user, incidentId);
+    if (!incident.destinationHospitalId) {
+      throw new BadRequestException('Select a destination hospital before sending a pre-arrival alert.');
+    }
+    if (incident.destinationHospitalId !== dto.hospitalExternalId) {
+      throw new BadRequestException('Pre-arrival alert can only be sent to the selected destination hospital.');
+    }
+    const idempotencyKey =
+      dto.idempotencyKey ?? `${incident.id}:${dto.hospitalExternalId}`;
+    const existing = await this.prisma.hospitalRequest.findUnique({ where: { idempotencyKey } });
+    if (existing) {
+      if (existing.incidentId !== incident.id) throw new BadGatewayException('Idempotency key belongs to another case');
+      return this.viewRequest(existing);
+    }
+
+    const input = this.buildEmergencyRequestInput(incident, dto, idempotencyKey);
 
     const request = await this.prisma.$transaction(async (tx) => {
       const created = await tx.hospitalRequest.create({
@@ -488,13 +679,10 @@ export class HospitalsService {
       },
     });
 
-    try {
-      await this.deliverRequest(request.id);
-    } catch (error) {
+    void this.deliverRequest(request.id).catch((error) => {
       this.logger.warn(`Immediate alert delivery failed; queued for retry: ${(error as Error).message}`);
-    }
-    const stored = await this.prisma.hospitalRequest.findUnique({ where: { id: request.id } });
-    return this.viewRequest(stored ?? request);
+    });
+    return this.viewRequest(request);
   }
 
   async deliverRequest(requestId: string): Promise<void> {

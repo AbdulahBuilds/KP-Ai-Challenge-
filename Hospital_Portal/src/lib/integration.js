@@ -194,6 +194,12 @@ export function toCapabilitySnapshot(hospital, now = new Date()) {
   };
 }
 
+const SEEDED_COORDS = new Map(
+  initialHospitals
+    .filter((h) => Number.isFinite(h.latitude) && Number.isFinite(h.longitude))
+    .map((h) => [h.id, { latitude: h.latitude, longitude: h.longitude, locationSource: h.locationSource ?? null }]),
+);
+
 export function searchNearbyHospitals(hospitals, { latitude, longitude, radiusKm = 25, limit = 20 }) {
   const origin = { latitude: Number(latitude), longitude: Number(longitude) };
   if (!Number.isFinite(origin.latitude) || !Number.isFinite(origin.longitude)) {
@@ -202,6 +208,11 @@ export function searchNearbyHospitals(hospitals, { latitude, longitude, radiusKm
   const radius = Number.isFinite(Number(radiusKm)) ? Math.max(0, Number(radiusKm)) : 25;
   const max = Number.isFinite(Number(limit)) ? Math.min(50, Math.max(1, Number(limit))) : 20;
   return hospitals
+    .map((hospital) => {
+      if (Number.isFinite(hospital.latitude) && Number.isFinite(hospital.longitude)) return hospital;
+      const fallback = SEEDED_COORDS.get(hospital.id);
+      return fallback ? { ...hospital, ...fallback } : hospital;
+    })
     .filter((hospital) => Number.isFinite(hospital.latitude) && Number.isFinite(hospital.longitude))
     .map((hospital) => toSearchHospital(hospital, origin))
     .filter((hospital) => hospital.distanceKm !== null && hospital.distanceKm <= radius)

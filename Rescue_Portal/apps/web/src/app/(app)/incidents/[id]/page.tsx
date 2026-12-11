@@ -54,7 +54,22 @@ function integrationNotices(rec?: Recommendation | null) {
   }
   for (const warning of rec?.warnings ?? []) notices.push(warning);
   if (rec?.disclaimer) notices.push(rec.disclaimer);
-  return notices;
+  return [...new Set(notices)];
+}
+
+function formatReportedNotes(raw: string): string {
+  const seen = new Set<string>();
+  return raw
+    .split('\n')
+    .map((line) => line.replace(/^(Patient narrative:|Other reported details:|Additional notes:)\s*\]\s*/i, '$1 ').trim())
+    .filter((line) => {
+      if (!line) return false;
+      const body = line.replace(/^(Patient narrative:|Other reported details:|Additional notes:)\s*/i, '').toLowerCase();
+      if (seen.has(body)) return false;
+      seen.add(body);
+      return true;
+    })
+    .join('\n');
 }
 
 export default function IncidentDetailPage() {
@@ -252,11 +267,65 @@ export default function IncidentDetailPage() {
               </div>
             </div>
             <dl className="mt-4 space-y-2 text-sm">
-              {incident.patient?.suspectedCondition ? <div><dt className="text-xs font-semibold text-muted-foreground">Patient condition</dt><dd className="whitespace-pre-wrap">{incident.patient.suspectedCondition}</dd></div> : null}
-              {incident.patient?.symptoms ? <div><dt className="text-xs font-semibold text-muted-foreground">Symptoms</dt><dd className="whitespace-pre-wrap">{incident.patient.symptoms}</dd></div> : null}
-              {incident.patient?.injuries ? <div><dt className="text-xs font-semibold text-muted-foreground">Injury details</dt><dd className="whitespace-pre-wrap">{incident.patient.injuries}</dd></div> : null}
-              {incident.patient?.treatmentProvided ? <div><dt className="text-xs font-semibold text-muted-foreground">Treatment already provided</dt><dd className="whitespace-pre-wrap">{incident.patient.treatmentProvided}</dd></div> : null}
-              {incident.patient?.notes ? <div><dt className="text-xs font-semibold text-muted-foreground">Reported details / AI extraction</dt><dd className="whitespace-pre-wrap">{incident.patient.notes}</dd></div> : null}
+              {(() => {
+                const p = incident.patient;
+                if (!p) return null;
+                const seen = new Set<string>();
+                const rows: Array<{ label: string; value?: string | null }> = [
+                  { label: 'Patient condition', value: p.suspectedCondition },
+                  { label: 'Symptoms', value: p.symptoms },
+                  { label: 'Injury details', value: p.injuries },
+                  { label: 'Treatment already provided', value: p.treatmentProvided },
+                ];
+                return rows.map((row) => {
+                  const trimmed = row.value?.trim();
+                  if (!trimmed) return null;
+                  const key = trimmed.toLowerCase();
+                  if (seen.has(key)) return null;
+                  seen.add(key);
+                  return (
+                    <div key={row.label}>
+                      <dt className="text-xs font-semibold text-muted-foreground">{row.label}</dt>
+                      <dd className="whitespace-pre-wrap">{trimmed}</dd>
+                    </div>
+                  );
+                });
+              })()}
+              {incident.patient?.notes ? (() => {
+                const formatted = formatReportedNotes(incident.patient.notes);
+                const lines = formatted.split('\n').filter(Boolean);
+                const narrativeLines = lines.filter((l) => /^Patient narrative:/i.test(l));
+                const otherLines = lines.filter((l) => !/^Patient narrative:/i.test(l));
+                const hasStructured = Boolean(
+                  incident.patient?.suspectedCondition ||
+                  incident.patient?.symptoms ||
+                  incident.patient?.injuries ||
+                  incident.patient?.treatmentProvided,
+                );
+                return (
+                  <div className="space-y-1.5">
+                    {otherLines.length > 0 ? (
+                      <div>
+                        <dt className="text-xs font-semibold text-muted-foreground">Reported details / AI extraction</dt>
+                        <dd className="whitespace-pre-wrap">{otherLines.join('\n')}</dd>
+                      </div>
+                    ) : null}
+                    {narrativeLines.length > 0 ? (
+                      hasStructured ? (
+                        <details className="text-xs text-muted-foreground">
+                          <summary className="cursor-pointer font-semibold hover:text-slate-700">View raw input</summary>
+                          <p className="mt-1 whitespace-pre-wrap text-slate-700">{narrativeLines.join('\n')}</p>
+                        </details>
+                      ) : (
+                        <div>
+                          <dt className="text-xs font-semibold text-muted-foreground">Patient narrative</dt>
+                          <dd className="whitespace-pre-wrap">{narrativeLines.join('\n').replace(/^Patient narrative:\s*/i, '')}</dd>
+                        </div>
+                      )
+                    ) : null}
+                  </div>
+                );
+              })() : null}
             </dl>
             <div className="mt-4">
               <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-muted-foreground">Required medical facilities / equipment</p>
@@ -268,45 +337,88 @@ export default function IncidentDetailPage() {
             </div>
           </Card>
 
-          <Card className="p-5">
-            <div className="mb-4">
-              <h2 className="flex items-center gap-2 font-semibold text-slate-900"><Search className="h-4 w-4 text-primary" /> Nearby hospital search</h2>
-              <p className="mt-1 text-xs text-muted-foreground">Search uses the patient&apos;s current location and configured hospital data source. Review results with actual capability and travel information before deciding.</p>
-            </div>
-            <div className="mb-4 flex flex-wrap items-center gap-3">
-              <button type="button" className="btn-secondary h-9" onClick={doSearch} disabled={searching || !hasPermission(user, PERMISSIONS.HOSPITAL_READ)}>
-                {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} Search nearby hospitals
-              </button>
-              <p className="text-xs text-muted-foreground">Searches a 25 km radius using the patient&apos;s captured location.</p>
-            </div>
-            {searchData?.integration?.isMock ? <div className="mb-3"><MockNotice>{searchData.integration.notice}</MockNotice></div> : null}
-            {searchData ? (
-              searchData.data.length ? (
-                <div className="overflow-x-auto">
-                  <table className="table-base min-w-[560px] text-xs">
-                    <thead><tr><th>Hospital</th><th>Distance</th><th>Data</th><th></th></tr></thead>
-                    <tbody>
-                      {searchData.data.map((h) => (
-                        <tr key={h.externalId}>
-                          <td>
-                            <p className="font-semibold text-slate-800">{h.name}</p>
-                            <p className="text-[11px] text-muted-foreground">{h.address || 'Address unavailable'}</p>
-                          </td>
-                          <td>{h.distanceKm != null ? `${h.distanceKm.toFixed(1)} km (straight-line estimate)` : 'Unavailable'}</td>
-                          <td><Badge value={h.isMock ? 'MOCK' : 'LIVE'} /></td>
-                          <td className="text-right">
-                            {canSelect ? (
-                              <button type="button" className="btn-secondary h-7 px-2 text-[11px]" onClick={() => { setSelecting(h); }}>Select</button>
-                            ) : null}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+          {!recommendation ? (
+            <Card className="p-5">
+              <div className="mb-4">
+                <h2 className="flex items-center gap-2 font-semibold text-slate-900"><Search className="h-4 w-4 text-primary" /> Nearby hospital search</h2>
+                <p className="mt-1 text-xs text-muted-foreground">Search uses the patient&apos;s current location and configured hospital data source. Review results with actual capability and travel information before deciding.</p>
+              </div>
+              <div className="mb-4 flex flex-wrap items-center gap-3">
+                <button type="button" className="btn-secondary h-9" onClick={doSearch} disabled={searching || !hasPermission(user, PERMISSIONS.HOSPITAL_READ)}>
+                  {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} Search nearby hospitals
+                </button>
+                <p className="text-xs text-muted-foreground">Searches a 25 km radius using the patient&apos;s captured location.</p>
+              </div>
+              {searchData?.integration?.isMock ? <div className="mb-3"><MockNotice>{searchData.integration.notice}</MockNotice></div> : null}
+              {searchData ? (
+                searchData.data.length ? (
+                  <div className="overflow-x-auto">
+                    <table className="table-base min-w-[560px] text-xs">
+                      <thead><tr><th>Hospital</th><th>Distance</th><th>Data</th><th></th></tr></thead>
+                      <tbody>
+                        {searchData.data.map((h) => (
+                          <tr key={h.externalId}>
+                            <td>
+                              <p className="font-semibold text-slate-800">{h.name}</p>
+                              <p className="text-[11px] text-muted-foreground">{h.address || 'Address unavailable'}</p>
+                            </td>
+                            <td>{h.distanceKm != null ? `${h.distanceKm.toFixed(1)} km (straight-line estimate)` : 'Unavailable'}</td>
+                            <td><Badge value={h.isMock ? 'MOCK' : 'LIVE'} /></td>
+                            <td className="text-right">
+                              {canSelect ? (
+                                <button type="button" className="btn-secondary h-7 px-2 text-[11px]" onClick={() => { setSelecting(h); }}>Select</button>
+                              ) : null}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : <EmptyState title="No hospitals found" description="Check the patient location and Hospital Portal data source." />
+              ) : <p className="text-sm text-muted-foreground">Run a search to find suitable nearby hospitals for this case.</p>}
+            </Card>
+          ) : (
+            <details className="rounded-xl border bg-white p-4 shadow-sm">
+              <summary className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-800">
+                <Search className="h-4 w-4 text-primary" /> Manual nearby hospital search (25 km radius)
+              </summary>
+              <div className="mt-4">
+                <div className="mb-4 flex flex-wrap items-center gap-3">
+                  <button type="button" className="btn-secondary h-9" onClick={doSearch} disabled={searching || !hasPermission(user, PERMISSIONS.HOSPITAL_READ)}>
+                    {searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} Search nearby hospitals
+                  </button>
+                  <p className="text-xs text-muted-foreground">Searches a 25 km radius using the patient&apos;s captured location.</p>
                 </div>
-              ) : <EmptyState title="No hospitals found" description="Check the patient location and Hospital Portal data source." />
-            ) : <p className="text-sm text-muted-foreground">Run a search to find suitable nearby hospitals for this case.</p>}
-          </Card>
+                {searchData?.integration?.isMock ? <div className="mb-3"><MockNotice>{searchData.integration.notice}</MockNotice></div> : null}
+                {searchData ? (
+                  searchData.data.length ? (
+                    <div className="overflow-x-auto">
+                      <table className="table-base min-w-[560px] text-xs">
+                        <thead><tr><th>Hospital</th><th>Distance</th><th>Data</th><th></th></tr></thead>
+                        <tbody>
+                          {searchData.data.map((h) => (
+                            <tr key={h.externalId}>
+                              <td>
+                                <p className="font-semibold text-slate-800">{h.name}</p>
+                                <p className="text-[11px] text-muted-foreground">{h.address || 'Address unavailable'}</p>
+                              </td>
+                              <td>{h.distanceKm != null ? `${h.distanceKm.toFixed(1)} km (straight-line estimate)` : 'Unavailable'}</td>
+                              <td><Badge value={h.isMock ? 'MOCK' : 'LIVE'} /></td>
+                              <td className="text-right">
+                                {canSelect ? (
+                                  <button type="button" className="btn-secondary h-7 px-2 text-[11px]" onClick={() => { setSelecting(h); }}>Select</button>
+                                ) : null}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <EmptyState title="No hospitals found" description="Check the patient location and Hospital Portal data source." />
+                ) : null}
+              </div>
+            </details>
+          )}
 
           <Card className="p-5">
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -315,9 +427,21 @@ export default function IncidentDetailPage() {
                 <p className="mt-1 text-xs text-muted-foreground">One primary recommendation is selected by confirmed capability fit and nearest distance. Other candidates remain available for review.</p>
               </div>
               {canRecommend ? (
-                <button type="button" className="btn-primary h-9" onClick={() => generateMutation.mutate()} disabled={generateMutation.isPending}>
-                  {generateMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Generate recommendations
-                </button>
+                recommendation ? (
+                  <button
+                    type="button"
+                    className="btn-secondary h-8 px-3 text-xs"
+                    onClick={() => generateMutation.mutate()}
+                    disabled={generateMutation.isPending}
+                    title="Re-run recommendation using latest location and hospital data"
+                  >
+                    {generateMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} Refresh
+                  </button>
+                ) : (
+                  <button type="button" className="btn-primary h-9" onClick={() => generateMutation.mutate()} disabled={generateMutation.isPending}>
+                    {generateMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Generate recommendations
+                  </button>
+                )
               ) : null}
             </div>
 
@@ -337,18 +461,19 @@ export default function IncidentDetailPage() {
                       <Sparkles className="h-3.5 w-3.5" /> Single recommended hospital
                     </p>
                     <p className="mt-1 text-sm text-slate-800">{recommendation.aiSuggestion.summary}</p>
-                    {recommendation.aiSuggestion.rationale ? (
-                      <p className="mt-1 text-xs text-slate-700">{recommendation.aiSuggestion.rationale}</p>
-                    ) : null}
                   </div>
                 ) : null}
                 {integrationNotices(recommendation).map((n, i) => (
                   <Notice key={i} tone={/mock|simulated|demo|estimated|rule-based|unconfigured/i.test(n) ? 'warning' : 'info'}>{n}</Notice>
                 ))}
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="rounded-lg bg-emerald-50 p-3 text-center ring-1 ring-emerald-100"><p className="text-xl font-bold text-emerald-700">{recommendation.eligibleCount}</p><p className="text-[10px] font-bold uppercase text-emerald-700">Eligible</p></div>
-                  <div className="rounded-lg bg-amber-50 p-3 text-center ring-1 ring-amber-100"><p className="text-xl font-bold text-amber-700">{recommendation.unconfirmedCount}</p><p className="text-[10px] font-bold uppercase text-amber-700">Unconfirmed</p></div>
-                  <div className="rounded-lg bg-rose-50 p-3 text-center ring-1 ring-rose-100"><p className="text-xl font-bold text-rose-700">{recommendation.ineligibleCount}</p><p className="text-[10px] font-bold uppercase text-rose-700">Ineligible</p></div>
+                <div className="flex flex-wrap gap-3">
+                  <div className="min-w-[110px] flex-1 rounded-lg bg-emerald-50 p-3 text-center ring-1 ring-emerald-100"><p className="text-xl font-bold text-emerald-700">{recommendation.eligibleCount}</p><p className="text-[10px] font-bold uppercase text-emerald-700">Eligible</p></div>
+                  {recommendation.unconfirmedCount > 0 ? (
+                    <div className="min-w-[110px] flex-1 rounded-lg bg-amber-50 p-3 text-center ring-1 ring-amber-100"><p className="text-xl font-bold text-amber-700">{recommendation.unconfirmedCount}</p><p className="text-[10px] font-bold uppercase text-amber-700">Unconfirmed</p></div>
+                  ) : null}
+                  {recommendation.ineligibleCount > 0 ? (
+                    <div className="min-w-[110px] flex-1 rounded-lg bg-rose-50 p-3 text-center ring-1 ring-rose-100"><p className="text-xl font-bold text-rose-700">{recommendation.ineligibleCount}</p><p className="text-[10px] font-bold uppercase text-rose-700">Ineligible</p></div>
+                  ) : null}
                 </div>
 
                 {recommendedResult ? (
@@ -368,9 +493,15 @@ export default function IncidentDetailPage() {
                         </p>
                       </div>
                       {canSelect ? (
-                        <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => { setSelecting(recommendedResult); }}>
-                          Select recommended destination
-                        </button>
+                        incident.destinationHospitalId === recommendedResult.hospitalExternalId ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Selected destination
+                          </span>
+                        ) : (
+                          <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => { setSelecting(recommendedResult); }}>
+                            Select recommended destination
+                          </button>
+                        )
                       ) : null}
                     </div>
                     <div className="mt-3 rounded-md border bg-white p-3">
@@ -407,17 +538,23 @@ export default function IncidentDetailPage() {
                             <p className="mt-1 text-xs text-slate-600">{row.reasons.join(' ')}</p>
                           </div>
                           {canSelect ? (
-                            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => { setSelecting(row); }}>
-                              Select alternative
-                            </button>
+                            incident.destinationHospitalId === row.hospitalExternalId ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Selected destination
+                              </span>
+                            ) : (
+                              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => { setSelecting(row); }}>
+                                Select alternative
+                              </button>
+                            )
                           ) : null}
                         </div>
                       ))}
                     </div>
                     {comparisonCaps.length > 0 ? (
-                      <div className="mt-4">
-                        <h3 className="mb-2 text-sm font-semibold text-slate-900">Capability comparison</h3>
-                        <div className="overflow-x-auto rounded-lg border">
+                      <details className="mt-4 rounded-md border bg-slate-50/50 p-3">
+                        <summary className="cursor-pointer text-xs font-semibold text-slate-700">Show capability comparison matrix</summary>
+                        <div className="mt-3 overflow-x-auto rounded-lg border bg-white">
                           <table className="table-base min-w-[640px] text-xs">
                             <thead><tr><th>Hospital</th>{comparisonCaps.map((code) => <th key={code}>{CAPABILITY_LABELS[code] ?? code}</th>)}</tr></thead>
                             <tbody>
@@ -433,7 +570,7 @@ export default function IncidentDetailPage() {
                             </tbody>
                           </table>
                         </div>
-                      </div>
+                      </details>
                     ) : null}
                   </details>
                 ) : null}
@@ -476,6 +613,11 @@ export default function IncidentDetailPage() {
               </button>
             ) : null}
             {!incident.destinationHospitalId ? <p className="mb-3 text-xs text-amber-700">Select a destination hospital before sending an alert.</p> : null}
+            {incident.destinationHospitalId && !requestsQuery.isLoading && !requests.some((r) => r.hospitalExternalId === incident.destinationHospitalId) ? (
+              <p className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                No pre-arrival alert sent to <span className="font-semibold">{incident.destinationHospitalName}</span> yet.
+              </p>
+            ) : null}
 
             {requestsQuery.isLoading ? <Loading label="Loading alerts…" /> : null}
             {requestsQuery.data?.notice && requestsQuery.data.data.some((r) => r.isMock) ? <div className="mb-3"><MockNotice>{requestsQuery.data.notice}</MockNotice></div> : null}
@@ -504,7 +646,7 @@ export default function IncidentDetailPage() {
                       </div>
                       {req.responseMessage ? <p className="mt-2 text-xs text-slate-700">{req.responseMessage}</p> : null}
                       <p className="mt-1 text-[10px] uppercase tracking-wide text-slate-400">
-                        {req.isMock ? 'Demo/simulated alert' : 'Live alert'} · raw {req.status}{req.etaMinutes != null ? ` · ETA ${req.etaMinutes} min` : ''}
+                        {req.isMock ? 'Demo/simulated alert' : 'Live alert'} · {titleCase(req.status)}{req.etaMinutes != null ? ` · ETA ${req.etaMinutes} min` : ''}
                       </p>
                     </div>
                   );

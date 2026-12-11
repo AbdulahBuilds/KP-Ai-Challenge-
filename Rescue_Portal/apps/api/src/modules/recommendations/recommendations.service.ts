@@ -37,6 +37,27 @@ type ExplainedEvaluation = CandidateEvaluation & {
   aiRationale?: string | null;
 };
 
+export interface GenerateRecommendationOptions {
+  fastIntake?: boolean;
+  incident?: {
+    id: string;
+    organizationId: string;
+    caseNumber: string;
+    latitude: number;
+    longitude: number;
+    requiredCapabilities: string[];
+    severity: string;
+    emergencyType: string;
+    patient?: {
+      suspectedCondition?: string | null;
+      symptoms?: string | null;
+      injuries?: string | null;
+      treatmentProvided?: string | null;
+      notes?: string | null;
+    } | null;
+  };
+}
+
 @Injectable()
 export class RecommendationsService {
   private readonly logger = new Logger(RecommendationsService.name);
@@ -76,8 +97,14 @@ export class RecommendationsService {
     return required;
   }
 
-  async generate(user: AuthUser, incidentId: string, dto: GenerateRecommendationsDto) {
-    const incident = await this.findIncident(user, incidentId);
+  async generate(
+    user: AuthUser,
+    incidentId: string,
+    dto: GenerateRecommendationsDto,
+    options?: GenerateRecommendationOptions,
+  ) {
+    const incident = options?.incident ?? (await this.findIncident(user, incidentId));
+    const fastIntake = options?.fastIntake === true;
     const requiredCapabilities = this.capabilityList(dto.requiredCapabilities, incident.requiredCapabilities);
     const notes = dto.notes?.trim() || null;
     const clinicalContext = [
@@ -120,7 +147,7 @@ export class RecommendationsService {
       usedNearestFallback = search.data.length > 0;
       noAvailableHospitals = search.data.length === 0;
     }
-    const hospitals = search.data;
+    const hospitals = fastIntake ? search.data.slice(0, 10) : search.data;
     const [routes, capabilityResults] = await Promise.all([
       this.maps.getRoutesWithFallback(
         { latitude: incident.latitude, longitude: incident.longitude },
@@ -175,67 +202,84 @@ export class RecommendationsService {
       policy: DEFAULT_RECOMMENDATION_POLICY,
     });
 
-    const ranking = await this.ai.rankHospitals({
-      severity: incident.severity,
-      emergencyType: incident.emergencyType,
-      requiredCapabilities,
-      candidates: evaluations.map((evaluation) => ({
-        hospitalExternalId: evaluation.hospitalExternalId,
-        hospitalName: evaluation.hospitalName,
-        eligibility: evaluation.eligibility,
-        score: evaluation.score,
-        distanceKm: evaluation.distanceKm,
-        etaMinutes: evaluation.etaMinutes,
-        freshnessStatus: evaluation.freshness.status,
-        matchedCapabilities: evaluation.matchedCapabilities,
-        capabilityEvaluations: evaluation.capabilityEvaluations.map((capability) => ({
-          code: capability.code,
-          status: capability.status,
-          quantity: capability.quantity,
-          note: capability.note,
-        })),
-        dataSource: evaluation.dataSource,
-      })),
-    });
-    const rankByHospitalId = new Map(ranking.orderedHospitalIds.map((id, index) => [id, index + 1]));
-    const aiRank = (evaluation: CandidateEvaluation) => rankByHospitalId.get(evaluation.hospitalExternalId) ?? null;
-
     const aiStatus = this.ai.status();
-    const usingRuleBased = aiStatus.adapter === 'heuristic' || aiStatus.adapter === 'rule-based';
+    const usingRuleBased = fastIntake || aiStatus.adapter === 'heuristic' || aiStatus.adapter === 'rule-based';
 
-    const explained: ExplainedEvaluation[] = await Promise.all(
-      evaluations.map(async (evaluation, index) => {
-        const ranked: ExplainedEvaluation = {
-          ...evaluation,
-          aiRank: aiRank(evaluation),
-          aiRationale: ranking.rationaleById[evaluation.hospitalExternalId] ?? null,
-        };
-        if (index >= 10) return ranked;
-        const explanation = await this.ai.explainRecommendation({
+    let explained: ExplainedEvaluation[];
+    let suggestedHospitalId: string | null;
+    let rankingSource: string;
+
+    if (fastIntake) {
+      const topEligible = evaluations.find((evaluation) => evaluation.eligibility === 'ELIGIBLE') ?? null;
+      suggestedHospitalId = topEligible?.hospitalExternalId ?? null;
+      rankingSource = 'heuristic';
+      explained = evaluations.map((evaluation, index) => ({
+        ...evaluation,
+        aiRank: index + 1,
+        aiRationale: null,
+      }));
+    } else {
+      const ranking = await this.ai.rankHospitals({
+        severity: incident.severity,
+        emergencyType: incident.emergencyType,
+        requiredCapabilities,
+        candidates: evaluations.map((evaluation) => ({
+          hospitalExternalId: evaluation.hospitalExternalId,
           hospitalName: evaluation.hospitalName,
           eligibility: evaluation.eligibility,
           score: evaluation.score,
           distanceKm: evaluation.distanceKm,
           etaMinutes: evaluation.etaMinutes,
           freshnessStatus: evaluation.freshness.status,
-          freshnessReason: evaluation.freshness.reason,
           matchedCapabilities: evaluation.matchedCapabilities,
-          missingCapabilities: evaluation.missingCapabilities,
-          unknownCapabilities: evaluation.unknownCapabilities,
-          isMock: evaluation.isMock,
-          policyVersion: RECOMMENDATION_POLICY_VERSION,
-        });
-        const mode = explanation.source === 'heuristic' ? 'rule_based' : 'ai';
-        return {
-          ...ranked,
-          explanation: explanation.text,
-          explanationSource: explanation.source,
-          explanationMode: mode,
-        };
-      }),
-    );
+          capabilityEvaluations: evaluation.capabilityEvaluations.map((capability) => ({
+            code: capability.code,
+            status: capability.status,
+            quantity: capability.quantity,
+            note: capability.note,
+          })),
+          dataSource: evaluation.dataSource,
+        })),
+      });
+      const rankByHospitalId = new Map(ranking.orderedHospitalIds.map((id, index) => [id, index + 1]));
+      const aiRank = (evaluation: CandidateEvaluation) => rankByHospitalId.get(evaluation.hospitalExternalId) ?? null;
 
-    explained.sort((a, b) => (a.aiRank ?? Number.MAX_SAFE_INTEGER) - (b.aiRank ?? Number.MAX_SAFE_INTEGER));
+      explained = await Promise.all(
+        evaluations.map(async (evaluation, index) => {
+          const ranked: ExplainedEvaluation = {
+            ...evaluation,
+            aiRank: aiRank(evaluation),
+            aiRationale: ranking.rationaleById[evaluation.hospitalExternalId] ?? null,
+          };
+          if (index >= 10) return ranked;
+          const explanation = await this.ai.explainRecommendation({
+            hospitalName: evaluation.hospitalName,
+            eligibility: evaluation.eligibility,
+            score: evaluation.score,
+            distanceKm: evaluation.distanceKm,
+            etaMinutes: evaluation.etaMinutes,
+            freshnessStatus: evaluation.freshness.status,
+            freshnessReason: evaluation.freshness.reason,
+            matchedCapabilities: evaluation.matchedCapabilities,
+            missingCapabilities: evaluation.missingCapabilities,
+            unknownCapabilities: evaluation.unknownCapabilities,
+            isMock: evaluation.isMock,
+            policyVersion: RECOMMENDATION_POLICY_VERSION,
+          });
+          const mode = explanation.source === 'heuristic' ? 'rule_based' : 'ai';
+          return {
+            ...ranked,
+            explanation: explanation.text,
+            explanationSource: explanation.source,
+            explanationMode: mode,
+          };
+        }),
+      );
+
+      explained.sort((a, b) => (a.aiRank ?? Number.MAX_SAFE_INTEGER) - (b.aiRank ?? Number.MAX_SAFE_INTEGER));
+      suggestedHospitalId = ranking.suggestedHospitalId;
+      rankingSource = ranking.source;
+    }
 
     const counts = countByEligibility(explained);
     const policy = {
@@ -249,7 +293,7 @@ export class RecommendationsService {
     const hospitalIntegration = this.hospitals.status();
     const mapsStatus = this.maps.status;
     const dataSource = hospitalIntegration.isMock ? 'MOCK' : 'LIVE';
-    const suggested = explained.find((evaluation) => evaluation.hospitalExternalId === ranking.suggestedHospitalId) ?? null;
+    const suggested = explained.find((evaluation) => evaluation.hospitalExternalId === suggestedHospitalId) ?? null;
     const recommendedCapabilities = suggested?.matchedCapabilities.map(capabilityLabel) ?? [];
     const recommendationDistance = suggested?.distanceKm === null || suggested?.distanceKm === undefined
       ? 'distance unavailable'
@@ -261,14 +305,14 @@ export class RecommendationsService {
       ? `Nearest eligible hospital for this ${incident.emergencyType.toLowerCase()} / ${incident.severity.toLowerCase()} case. Required facilities confirmed available on fresh hospital data: ${recommendedCapabilities.join(', ')}. It is ${recommendationDistance}${recommendationEta}.`
       : null;
     const aiSuggestion = {
-      hospitalExternalId: ranking.suggestedHospitalId,
+      hospitalExternalId: suggestedHospitalId,
       hospitalName: suggested?.hospitalName ?? null,
       summary: suggested
         ? `One hospital is recommended: ${suggested.hospitalName}, the nearest hospital with all required capabilities confirmed on fresh data.`
         : 'No single hospital currently meets all required capabilities on fresh hospital data. Review the unconfirmed results and contact hospitals directly.',
       rationale,
-      source: ranking.source,
-      mode: ranking.source === 'heuristic' ? 'rule_based' : 'ai',
+      source: rankingSource,
+      mode: rankingSource === 'heuristic' ? 'rule_based' : 'ai',
     };
     const recommendation = await this.prisma.hospitalRecommendation.create({
       data: {
@@ -364,10 +408,14 @@ export class RecommendationsService {
     };
   }
 
-  async generateAfterSubmission(user: AuthUser, incidentId: string) {
+  async generateAfterSubmission(
+    user: AuthUser,
+    incidentId: string,
+    incident?: GenerateRecommendationOptions['incident'],
+  ) {
     try {
-      const result = await this.generate(user, incidentId, {});
-      this.logger.log(`Generated post-submission AI recommendation ${result.id} for case ${incidentId}`);
+      const result = await this.generate(user, incidentId, {}, { fastIntake: true, incident });
+      this.logger.log(`Generated post-submission recommendation ${result.id} for case ${incidentId}`);
       return result;
     } catch (error) {
       this.logger.warn(`Post-submission recommendation failed for case ${incidentId}: ${(error as Error).message}`);

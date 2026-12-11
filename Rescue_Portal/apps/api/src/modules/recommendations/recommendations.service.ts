@@ -284,7 +284,6 @@ export class RecommendationsService {
         : hospitalProviderStatus.notice,
     };
     const mapsStatus = this.maps.status;
-    const dataSource = hospitalIntegration.isMock ? 'MOCK' : 'LIVE';
     const suggested = explained.find((evaluation) => evaluation.hospitalExternalId === suggestedHospitalId) ?? null;
     const recommendedCapabilities = suggested?.matchedCapabilities.map(capabilityLabel) ?? [];
     const recommendationDistance = suggested?.distanceKm === null || suggested?.distanceKm === undefined

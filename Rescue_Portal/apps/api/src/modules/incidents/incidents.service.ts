@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -10,6 +11,7 @@ import { AiService } from '../../integrations/ai/ai.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { mongoNullish } from '../../common/utils/prisma-mongo.util';
 import { AuditService } from '../audit/audit.service';
+import { HospitalsService } from '../hospitals/hospitals.service';
 import { RecommendationsService } from '../recommendations/recommendations.service';
 import { resolvePagination } from '../../common/utils/pagination.util';
 import { generateCaseNumber } from '../../common/utils/crypto.util';
@@ -33,12 +35,27 @@ const incidentDetailInclude = {
   },
 } satisfies Prisma.IncidentInclude;
 
+interface AutoRecommendationResult {
+  id: string;
+  suggestedHospitalId: string | null;
+  results: Array<{
+    hospitalExternalId: string;
+    hospitalName: string;
+    eligibility: string;
+    etaMinutes?: number | null;
+    requiredCapabilities?: string[];
+  }>;
+}
+
 @Injectable()
 export class IncidentsService {
+  private readonly logger = new Logger(IncidentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly recommendations: RecommendationsService,
+    private readonly hospitals: HospitalsService,
     private readonly ai: AiService,
   ) {}
 

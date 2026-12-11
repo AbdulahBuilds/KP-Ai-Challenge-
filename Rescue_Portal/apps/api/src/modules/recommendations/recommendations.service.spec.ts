@@ -7,9 +7,13 @@ describe('RecommendationsService search radius', () => {
       search: jest.fn().mockResolvedValue({ data: [], meta: { count: 0 } }),
       searchAllAvailable: jest.fn().mockResolvedValue(searchResult),
       capabilities: jest.fn().mockResolvedValue({
-        capabilities: [],
+        capabilities: [{ code: 'SERVICE_EMERGENCY_DEPARTMENT', status: 'AVAILABLE', quantity: null, note: null }],
         observedAt: new Date(),
         expiresAt: new Date(Date.now() + 60_000),
+        isMock: searchResult.data.some((hospital) => hospital.isMock || hospital.dataSource === 'MOCK'),
+        dataSource: searchResult.data.some((hospital) => hospital.isMock || hospital.dataSource === 'MOCK')
+          ? 'MOCK'
+          : 'LIVE',
       }),
       status: jest.fn().mockReturnValue({
         adapter: 'http',
@@ -38,6 +42,18 @@ describe('RecommendationsService search radius', () => {
         ),
       },
     };
+    const ai = {
+      status: jest.fn().mockReturnValue({ adapter: 'heuristic', mode: 'rule_based' }),
+      suggestCapabilities: jest.fn().mockResolvedValue({ suggestions: [] }),
+      rankHospitals: jest.fn().mockResolvedValue({
+        orderedHospitalIds: searchResult.data.map((hospital) => hospital.externalId),
+        rationaleById: {},
+        suggestedHospitalId: searchResult.data[0]?.externalId ?? null,
+        summary: 'Nearest available hospital suggested',
+        source: 'heuristic',
+      }),
+      explainRecommendation: jest.fn().mockResolvedValue({ text: 'Closest available hospital', source: 'heuristic' }),
+    };
     const service = new RecommendationsService(
       prisma as any,
       config as any,
@@ -47,18 +63,7 @@ describe('RecommendationsService search radius', () => {
         status: { provider: 'mock-haversine', isMock: true, notice: '' },
         getRoutesWithFallback: jest.fn().mockResolvedValue([]),
       } as any,
-      {
-        status: jest.fn().mockReturnValue({ adapter: 'heuristic', mode: 'rule_based' }),
-        suggestCapabilities: jest.fn().mockResolvedValue({ suggestions: [] }),
-        rankHospitals: jest.fn().mockResolvedValue({
-          orderedHospitalIds: searchResult.data.map((hospital) => hospital.externalId),
-          rationaleById: {},
-          suggestedHospitalId: searchResult.data[0]?.externalId ?? null,
-          summary: 'Nearest available hospital suggested',
-          source: 'heuristic',
-        }),
-        explainRecommendation: jest.fn().mockResolvedValue({ text: 'Closest available hospital', source: 'heuristic' }),
-      } as any,
+      ai as any,
     );
     return { service, hospitals, user, prisma };
   }

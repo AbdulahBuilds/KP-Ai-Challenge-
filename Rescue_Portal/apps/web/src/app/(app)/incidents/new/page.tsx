@@ -5,16 +5,15 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Activity, ArrowUp, Car, ClipboardList, HeartPulse, Loader2, MapPin, RefreshCw, Sparkles, Wind } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
-import {
-  getCurrentLocation,
-  isValidCoordinate,
-  type CapturedLocation,
-} from '@/lib/geolocation';
+import { getCurrentLocation, isValidCoordinate, type CapturedLocation } from '@/lib/geolocation';
 import { useAuth } from '@/lib/auth-context';
 import { PERMISSIONS } from '@/lib/constants';
 import { cn, hasPermission } from '@/lib/utils';
 import { ErrorBox } from '@/components/ui';
 import { VoiceInput } from '@/components/voice-input';
+import type { StructuredIncidentNarrative } from '@/lib/types';
+
+type IntakeStep = 'intake' | 'confirm';
 
 const QUICK_PROMPTS = [
   {
@@ -42,11 +41,19 @@ const QUICK_PROMPTS = [
 export default function NewIncidentPage() {
   const router = useRouter();
   const { user } = useAuth();
+  const [step, setStep] = useState<IntakeStep>('intake');
+  const [structuring, setStructuring] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [voiceNotice, setVoiceNotice] = useState('');
   const [voiceListening, setVoiceListening] = useState(false);
   const [narrative, setNarrative] = useState('');
+  const [structured, setStructured] = useState<StructuredIncidentNarrative | null>(null);
+  const [patientName, setPatientName] = useState('');
+  const [age, setAge] = useState('');
+  const [address, setAddress] = useState('');
+  const [injuries, setInjuries] = useState('');
+  const [requiredCapabilities, setRequiredCapabilities] = useState<string[]>([]);
+  const [detailsConfirmed, setDetailsConfirmed] = useState(false);
   const [location, setLocation] = useState<CapturedLocation | null>(null);
   const [locationError, setLocationError] = useState('');
   const [locating, setLocating] = useState(false);
@@ -90,11 +97,51 @@ export default function NewIncidentPage() {
   async function submitIncident() {
     setError('');
     if (!narrative.trim()) {
-      setError('Explain the patient details in the text box or dictate them with the microphone.');
+      setError('Enter or dictate the patient and emergency details before continuing.');
       return;
     }
     if (!location || !isValidCoordinate(location.latitude, location.longitude)) {
-      setError('Patient location is required. Allow location access and use the location button.');
+      setError('Patient location is required. Allow location access and capture the location before continuing.');
+      return;
+    }
+
+    setStructuring(true);
+    try {
+      const result = await api<StructuredIncidentNarrative>('/incidents/structure-narrative', {
+        method: 'POST',
+        body: JSON.stringify({ transcript: narrative.trim(), language: narrativeLanguage }),
+      });
+      setStructured(result);
+      setPatientName(result.patientName ?? '');
+      setAge(result.age === null ? '' : String(result.age));
+      setAddress(result.address ?? '');
+      setInjuries(result.injuries || result.symptoms || result.suspectedCondition || '');
+      setRequiredCapabilities([...new Set(result.capabilities ?? [])]);
+      setDetailsConfirmed(false);
+      setStep('confirm');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to organize the patient details. Please try again.');
+    } finally {
+      setStructuring(false);
+    }
+  }
+
+  async function createIncident() {
+    setError('');
+    if (!location || !isValidCoordinate(location.latitude, location.longitude)) {
+      setError('Patient location is required. Return to emergency details and capture it again.');
+      return;
+    }
+    if (!address.trim() || !injuries.trim()) {
+      setError('Add the patient address and injury or symptom details before confirming.');
+      return;
+    }
+    if (age && (!Number.isInteger(Number(age)) || Number(age) < 0 || Number(age) > 130)) {
+      setError('Enter a valid age from 0 to 130, or leave it blank if unknown.');
+      return;
+    }
+    if (!detailsConfirmed) {
+      setError('Confirm that the patient information has been reviewed before creating the case.');
       return;
     }
     setSubmitting(true);
@@ -106,6 +153,20 @@ export default function NewIncidentPage() {
           language: narrativeLanguage,
           latitude: location.latitude,
           longitude: location.longitude,
+          address: address.trim(),
+          emergencyType: structured?.emergencyType ?? undefined,
+          severity: structured?.severity ?? undefined,
+          requiredCapabilities,
+          patient: {
+            patientName: patientName.trim() || undefined,
+            age: age ? Number(age) : undefined,
+            gender: structured?.gender ?? undefined,
+            injuries: injuries.trim(),
+            symptoms: injuries.trim(),
+            suspectedCondition: structured?.suspectedCondition || undefined,
+            treatmentProvided: structured?.treatmentProvided || undefined,
+            notes: structured?.notes || undefined,
+          },
         }),
       });
       router.push(`/incidents/${incident.id}`);
@@ -187,6 +248,17 @@ export default function NewIncidentPage() {
         <p className="mx-auto mt-2 max-w-xl text-sm text-muted-foreground">
           Describe the patient once, by typing or voice. AI extracts the clinical fields, matches the nearest suitable hospital, and sends the alert.
         </p>
+      </div>
+
+      <div className="mb-5 grid grid-cols-2 gap-2" aria-label="Emergency intake progress">
+        <div className={`flex items-center gap-2 border-b-2 px-2 pb-3 text-sm font-semibold ${step === 'intake' ? 'border-primary text-primary' : 'border-emerald-500 text-emerald-700'}`}>
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-current/10 text-xs">{step === 'intake' ? '1' : <Check className="h-3.5 w-3.5" />}</span>
+          Emergency details
+        </div>
+        <div className={`flex items-center gap-2 border-b-2 px-2 pb-3 text-sm font-semibold ${step === 'confirm' ? 'border-primary text-primary' : 'border-slate-200 text-muted-foreground'}`}>
+          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs">2</span>
+          Confirm patient
+        </div>
       </div>
 
       {locationError ? <div className="mb-4"><ErrorBox message={locationError} /></div> : null}

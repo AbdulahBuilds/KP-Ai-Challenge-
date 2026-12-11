@@ -29,8 +29,8 @@ function candidate(overrides: Partial<RecommendationCandidate> = {}): Recommenda
     capabilities: [capability('BED_ICU'), capability('EQUIP_VENTILATOR')],
     observedAt: secondsAgo(30),
     expiresAt: secondsFromNow(300),
-    isMock: true,
-    dataSource: 'MOCK',
+    isMock: false,
+    dataSource: 'LIVE',
     route: null,
     ...overrides,
   };
@@ -50,6 +50,14 @@ describe('recommendation engine eligibility', () => {
     expect(result.unknownCapabilities).toEqual([]);
     expect(result.matchedCapabilities).toEqual(['BED_ICU', 'EQUIP_VENTILATOR']);
     expect(result.score).toBeGreaterThan(0);
+    expect(result.warnings).not.toContain('MOCK hospital data: this is not real hospital availability.');
+  });
+
+  it('never marks simulated hospital data eligible, even when its capabilities appear available', () => {
+    const result = evaluateCandidate(candidate({ isMock: true, dataSource: 'MOCK' }), baseInput);
+
+    expect(result.eligibility).toBe('UNCONFIRMED');
+    expect(result.reasons).toContain('Hospital availability is simulated and cannot confirm suitability for dispatch.');
     expect(result.warnings).toContain('MOCK hospital data: this is not real hospital availability.');
   });
 
